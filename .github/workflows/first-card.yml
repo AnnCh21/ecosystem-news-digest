@@ -1,0 +1,64 @@
+name: Первая карточка
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_url:
+        description: Полная ссылка на исходную публикацию
+        required: true
+        type: string
+      title:
+        description: Заголовок публикации
+        required: true
+        type: string
+      summary:
+        description: Краткое описание для реестра (1–4 предложения)
+        required: true
+        type: string
+      companies:
+        description: Компании через /
+        required: true
+        type: string
+      category:
+        description: Направления через /
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  send:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Передать одну новость в Worker
+        env:
+          REVIEW_DISPATCH_KEY: ${{ secrets.REVIEW_DISPATCH_KEY }}
+        shell: python
+        run: |
+          import http.client
+          import json
+          import os
+          import sys
+
+          key = os.environ.get("REVIEW_DISPATCH_KEY", "")
+          if len(key) < 32:
+              sys.exit("Добавьте repository secret REVIEW_DISPATCH_KEY (от 32 символов).")
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+              inputs = json.load(event)["inputs"]
+          body = json.dumps(inputs, ensure_ascii=False).encode("utf-8")
+          conn = http.client.HTTPSConnection("news-digest-ecosystem-bot.news-digest-ecosystem.workers.dev", timeout=90)
+          try:
+              conn.request("POST", "/review-card", body, {
+                  "Content-Type": "application/json",
+                  "Authorization": "Bearer " + key,
+                  "User-Agent": "Ecosystem-News-GitHub-Actions/1.0",
+              })
+              response = conn.getresponse()
+              message = response.read(8192).decode("utf-8", errors="replace")
+              print(f"Worker HTTP {response.status}: {message}")
+              if response.status != 200:
+                  sys.exit(1)
+          finally:
+              conn.close()
