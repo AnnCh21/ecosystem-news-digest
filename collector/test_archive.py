@@ -71,3 +71,68 @@ class ArchiveTests(unittest.TestCase):
             c.news_sitemaps(self.root,self.start,self.end,records,c.monotonic()+10,[self.root+"sitemap.xml"])
         article.assert_called_once_with(url)
         self.assertFalse(records)
+
+    def test_separate_short_and_stale_feeds_do_not_prove_depth(self):
+        def feed_at(hour):
+            return (f"<rss><channel><item><title>Новость</title><link>{self.root}{hour}</link>"
+                    f"<pubDate>Tue, 08 Dec 2026 {hour}:00:00 +0300</pubDate>"
+                    "<description>Сообщение редакции</description></item></channel></rss>").encode()
+        feeds = {self.root + "old": feed_at(13), self.root + "new": feed_at(16)}
+        depth = c.Coverage()
+        with patch.object(c, "download", side_effect=lambda url: (feeds[url], url)), patch.object(
+            c, "archive_records", return_value=(0, ["архив недоступен"])
+        ) as archive, patch.object(c, "news_sitemaps"):
+            rows, notes = c.web_source({"url": self.root, "feeds": list(feeds)}, self.start, self.end,
+                                       self.patterns, depth)
+        archive.assert_called_once()
+        self.assertFalse(depth.method)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(any("лента устарела" in note for note in notes))
+
+    def test_yandex_publisher_dates_and_window(self):
+        news = [{"title": "Пресс-релиз", "date": dt.isoformat(), "url": f"/company/news/{i}"}
+                for i, dt in enumerate([self.end, self.start, self.start - c.timedelta(days=1)])]
+        state = json.dumps({"page": {"news": {"list": news}}})
+        raw = f"<script>Client.default({state})</script>".encode()
+        depth = c.Coverage()
+        with patch.object(c, "download", return_value=(raw, self.root)), patch.object(
+            c, "article", return_value=c.item(self.root, "Заголовок", "Описание", None)
+        ):
+            rows, notes = c.web_source({"url": self.root, "yandex_news": True}, self.start, self.end,
+                                       self.patterns, depth)
+        self.assertEqual([r["source_url"] for r in rows], [self.root + "company/news/1"])
+        self.assertEqual(depth.oldest, self.start - c.timedelta(days=1))
+        self.assertTrue(depth.method)
+        self.assertFalse(notes)
+
+    def test_rbc_cursor_and_article_publication_time(self):
+        urls = [self.root + name for name in ("story", "promoted")]
+        stamp = int(self.start.timestamp())
+        def page(cursor, links):
+            return json.dumps({"items": [{"publish_date_t": cursor, "html": f'<a href="{u}?from=newsfeed">Текст</a>'}
+                                         for u in links]}).encode(), self.root
+        depth, records = c.Coverage(), {}
+        def article(url):
+            dt = self.start if url == urls[0] else self.start - c.timedelta(days=2)
+            return c.item(url, "Заголовок", "Описание", dt)
+        with patch.object(c, "download", side_effect=[page(stamp+12, urls), page(stamp-1, [self.root])]) as fetch, patch.object(c, "article", side_effect=article):
+            notes = c.rbc_archive(self.root, self.start, self.end, records, depth, c.monotonic()+10, self.patterns)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertTrue(depth.method)
+        self.assertFalse(notes)
+        self.assertEqual([r["source_url"] for r in records.values() if self.start <= r["published"] < self.end], urls[:1])
+
+    def test_telegram_short_history_reports_gap(self):
+        raw = b'<div class="tgme_widget_message" data-post="example/10"><a class="tgme_widget_message_date"><time datetime="2026-12-09T09:00:00Z"></time></a><div class="tgme_widget_message_text">News</div></div>'
+        depth = c.Coverage()
+        with patch.object(c, "download", return_value=(raw, self.root)):
+            rows, notes = c.telegram_source({"url": "https://t.me/s/example"}, self.start, self.end, depth)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(notes)
+        self.assertFalse(depth.method)
+        self.assertGreater(depth.oldest, self.start)
+
+    def test_frank_uses_publication_date_for_the_matching_link(self):
+        page = '<script>data=[{date:"2026-12-08T15:00:00+03:00",link:"/news/a"},{date:"2026-12-07T10:00:00+03:00",link:"/news/b"}]</script>'
+        dates = c.frank_dates(c.BeautifulSoup(page, "html.parser"), self.root)
+        self.assertEqual(dates[self.root + "news/a"], self.start + c.timedelta(minutes=10))

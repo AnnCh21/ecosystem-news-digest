@@ -22,7 +22,8 @@
     {
       "name": "Яндекс",
       "group": "ru",
-      "url": "https://yandex.ru/company/news"
+      "url": "https://yandex.ru/company/news",
+      "yandex_news": true
     },
     {
       "name": "IBS Intelligence",
@@ -42,7 +43,11 @@
     {
       "name": "Financial Times",
       "group": "world",
-      "url": "https://www.ft.com/"
+      "url": "https://www.ft.com/",
+      "feeds": [
+        "https://www.ft.com/rss/home/international"
+      ],
+      "feed_scope": "RSS содержит подборку международной главной страницы"
     },
     {
       "name": "@sberbank",
@@ -72,7 +77,11 @@
     {
       "name": "Bloomberg",
       "group": "world",
-      "url": "https://www.bloomberg.com/"
+      "url": "https://www.bloomberg.com/",
+      "feeds": [
+        "https://feeds.bloomberg.com/technology/news.rss"
+      ],
+      "feed_scope": "RSS охватывает раздел Technology"
     },
     {
       "name": "@AlfaBank",
@@ -102,7 +111,12 @@
     {
       "name": "WSJ",
       "group": "world",
-      "url": "https://www.wsj.com/"
+      "url": "https://www.wsj.com/",
+      "feeds": [
+        "https://feeds.content.dowjones.io/public/rss/WSJcomUSBusiness",
+        "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain"
+      ],
+      "feed_scope": "RSS охватывают разделы бизнеса и рынков"
     },
     {
       "name": "@mkbbank",
@@ -130,7 +144,12 @@
     {
       "name": "Frank RG",
       "group": "ru",
-      "url": "https://frankrg.com/"
+      "url": "https://frankrg.com/",
+      "archive": {
+        "url": "https://frankrg.com/news",
+        "links": "a.news-card[href]",
+        "cards": "frank"
+      }
     },
     {
       "name": "TechCrunch",
@@ -148,7 +167,11 @@
     {
       "name": "Ассоциация ФинТех",
       "group": "ru",
-      "url": "https://www.fintechru.org/"
+      "url": "https://www.fintechru.org/",
+      "archive": {
+        "url": "https://www.fintechru.org/press-center/",
+        "links": "a[href^='/press-center/']"
+      }
     },
     {
       "name": "CNBC",
@@ -197,7 +220,11 @@
     {
       "name": "ассоциация банков России",
       "group": "ru",
-      "url": "https://www.asros.ru/"
+      "url": "https://www.asros.ru/",
+      "archive": {
+        "url": "https://www.asros.ru/news/asros/",
+        "links": "a.news-card__title[href]"
+      }
     },
     {
       "name": "CNET",
@@ -246,6 +273,7 @@
       "name": "РБК",
       "group": "ru",
       "url": "https://www.rbc.ru/",
+      "rbc_archive": "https://www.rbc.ru/v10/ajax/get-news-feed/project/rbcnews.lastnews",
       "feeds": [
         "https://rssexport.rbc.ru/rbcnews/news/30/full.rss"
       ]
@@ -271,7 +299,11 @@
     {
       "name": "The Economist",
       "group": "world",
-      "url": "https://www.economist.com/"
+      "url": "https://www.economist.com/",
+      "feeds": [
+        "https://www.economist.com/business/rss.xml"
+      ],
+      "feed_scope": "RSS охватывает раздел Business"
     },
     {
       "name": "@tochka",
@@ -281,7 +313,15 @@
     {
       "name": "Финмаркет",
       "group": "ru",
-      "url": "https://www.finmarket.ru/"
+      "url": "https://www.finmarket.ru/",
+      "feeds": [
+        "https://www.finmarket.ru/rss.asp",
+        "https://www.finmarket.ru/rss/mainnews.asp"
+      ],
+      "archive": {
+        "url": "https://www.finmarket.ru/news/",
+        "links": "a[href*='/news/']"
+      }
     },
     {
       "name": "Finextra",
@@ -311,7 +351,10 @@
     {
       "name": "Банкинформ ру",
       "group": "ru",
-      "url": "https://bankinform.ru/news/"
+      "url": "https://bankinform.ru/news/",
+      "feeds": [
+        "https://bankinform.ru/news/rss"
+      ]
     },
     {
       "name": "Patently Apple — публикации редакции в X",
@@ -345,7 +388,9 @@
       "name": "RB.ru",
       "group": "ru",
       "url": "https://rb.ru/",
-      "sitemaps": ["https://rb.ru/sitemap-news.xml"],
+      "sitemaps": [
+        "https://rb.ru/sitemap-news.xml"
+      ],
       "archive": {
         "url": "https://rb.ru/stream/",
         "links": "a.materials-item__title[href], a.materials-main__title[href]",
@@ -366,12 +411,18 @@
     {
       "name": "VC.ru",
       "group": "ru",
-      "url": "https://vc.ru/"
+      "url": "https://vc.ru/",
+      "feeds": [
+        "https://vc.ru/rss"
+      ]
     },
     {
       "name": "Payments Dive",
       "group": "world",
-      "url": "https://www.paymentsdive.com/"
+      "url": "https://www.paymentsdive.com/",
+      "feeds": [
+        "https://www.paymentsdive.com/feeds/news/"
+      ]
     },
     {
       "name": "Bankiros.ru",
@@ -396,7 +447,10 @@
     {
       "name": "The Bell",
       "group": "ru",
-      "url": "https://thebell.io/"
+      "url": "https://thebell.io/",
+      "feeds": [
+        "https://thebell.io/feed"
+      ]
     },
     {
       "name": "Fintech Finance",
@@ -411,7 +465,10 @@
     {
       "name": "Банки.ру",
       "group": "ru",
-      "url": "https://www.banki.ru/news/"
+      "url": "https://www.banki.ru/news/",
+      "feeds": [
+        "https://www.banki.ru/xml/news.rss"
+      ]
     },
     {
       "name": "FinTech Futures",
@@ -426,7 +483,10 @@
     {
       "name": "Банковское обозрение",
       "group": "ru",
-      "url": "https://bosfera.ru/"
+      "url": "https://bosfera.ru/",
+      "feeds": [
+        "https://bosfera.ru/rss.xml"
+      ]
     },
     {
       "name": "Crowdfund Insider",
@@ -446,17 +506,26 @@
     {
       "name": "Retail.ru",
       "group": "ru",
-      "url": "https://www.retail.ru/"
+      "url": "https://www.retail.ru/",
+      "feeds": [
+        "https://www.retail.ru/rss/news/"
+      ]
     },
     {
       "name": "Retail Dive",
       "group": "world",
-      "url": "https://www.retaildive.com/"
+      "url": "https://www.retaildive.com/",
+      "feeds": [
+        "https://www.retaildive.com/feeds/news/"
+      ]
     },
     {
       "name": "Oborot.ru",
       "group": "ru",
-      "url": "https://oborot.ru/"
+      "url": "https://oborot.ru/",
+      "feeds": [
+        "https://oborot.ru/feed/"
+      ]
     },
     {
       "name": "RetailWire",
