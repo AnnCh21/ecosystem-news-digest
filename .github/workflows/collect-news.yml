@@ -9,6 +9,10 @@ on:
         description: 'Дата окончания уже завершившегося окна по Москве (ГГГГ-ММ-ДД). Пусто — последнее закрытое окно.'
         required: false
         type: string
+      verify_urls:
+        description: 'Необязательно: адреса публикаций через пробел для поштучного подтверждения записи в D1.'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -42,4 +46,5 @@ jobs:
       - name: Сохранить кандидатов в D1
         env:
           REVIEW_DISPATCH_KEY: ${{ secrets.REVIEW_DISPATCH_KEY }}
+          VERIFY_URLS: ${{ inputs.verify_urls }}
         run: python3 -B collector/collect.py store --file "$RUNNER_TEMP/candidates.json"

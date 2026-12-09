@@ -3,7 +3,11 @@
     {
       "name": "Т-Банк",
       "group": "ru",
-      "url": "https://www.tbank.ru/about/news/"
+      "url": "https://www.tbank.ru/about/news/",
+      "press_api": {
+        "url": "https://cfg.tbank-online.com/about/public/api/news/platform/v1/getArticles",
+        "articles": "https://www.tbank-online.com/about/news/"
+      }
     },
     {
       "name": "Business Wire",
@@ -340,7 +344,13 @@
     {
       "name": "RB.ru",
       "group": "ru",
-      "url": "https://rb.ru/"
+      "url": "https://rb.ru/",
+      "archive": {
+        "url": "https://rb.ru/stream/",
+        "links": "a.materials-item__title[href], a.materials-main__title[href]",
+        "numbered": true,
+        "cards": "rb"
+      }
     },
     {
       "name": "Finovate",
@@ -739,6 +749,7 @@
     ],
     "Привилегии и подписки": [
       "пакет привилегий",
+      "набор привилегий",
       "семейная подписка",
       "единая подписка",
       "подписка на сервисы",
@@ -784,6 +795,7 @@
       "оплата заправки из машины",
       "оплата платных дорог",
       "поиск попутчиков",
+      "поездки с попутчиком",
       "подписка на каршеринг"
     ],
     "Управление личными и семейными финансами": [
