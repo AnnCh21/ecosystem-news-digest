@@ -204,6 +204,8 @@ def article(url):
         tag = soup.find("meta", property=key) or soup.find("meta", attrs={"name": key})
         return tag.get("content", "") if tag else ""
     pub = timestamp(meta("article:published_time") or meta("datePublished"))
+    if not pub and urlsplit(base).hostname == "frankrg.com":
+        pub = frank_dates(soup, base).get(public_url(base, base))
     title = meta("og:title")
     desc = meta("description") or meta("og:description")
     for node in soup.select('script[type="application/ld+json"]'):
@@ -284,7 +286,10 @@ def rb_card(tag, url):
 def frank_dates(soup, base):
     dates = {}
     for script in soup.select("script:not([src])"):
-        for dt, href in re.findall(r'\bdate:"([^"]{10,40})",link:"([^"]+)"', script.string or ""):
+        source = script.string or ""
+        pairs = re.findall(r'\bdate:"([^"]{10,40})",link:"([^"]+)"', source)
+        pairs.extend((dt, href) for href, dt in re.findall(r'\blink:"([^"]+)",date:"([^"]{10,40})"', source))
+        for dt, href in pairs:
             url = public_url(base, href)
             if url and same_site(url, base) and (published := timestamp(dt)):
                 dates[url] = published
@@ -532,7 +537,13 @@ def rbc_archive(endpoint, start, end, records, coverage, deadline, patterns):
         if monotonic() >= deadline:
             break
         try:
-            raw, base = download(f"{endpoint}/lastDate/{cursor}/limit/50", timeout=20)
+            page_url = f"{endpoint}/lastDate/{cursor}/limit/50"
+            try:
+                raw, base = download(page_url, timeout=20)
+            except (OSError, IncompleteRead) as exc:
+                if getattr(exc, "code", 0) in (401, 403, 404, 429) or monotonic() >= deadline:
+                    raise
+                raw, base = download(page_url, timeout=25)
             entries = json.loads(raw)["items"]
             times = [int(entry["publish_date_t"]) for entry in entries]
             if not times or min(times) >= cursor:
@@ -627,7 +638,9 @@ def web_source(src, start, end, patterns, coverage=None):
                 page_dates = [e["published"] for e in batch if e["published"]]
                 feed_dates.extend(page_dates)
                 coverage.observe(page_dates)
-                if any(e["published"] and e["published"] <= start for e in batch):
+                # A pinned old entry at the top of an otherwise short feed does not
+                # prove that pagination has crossed the beginning of the window.
+                if page_dates and page_dates[-1] <= start:
                     break
                 xml = ET.fromstring(raw.lstrip())
                 container = xml.find("channel")
@@ -638,7 +651,7 @@ def web_source(src, start, end, patterns, coverage=None):
             except Exception as exc:
                 notes.append("RSS: " + clean(exc)[:70])
                 break
-        feed_coverage.append(bool(feed_dates and min(feed_dates) <= start <= max(feed_dates)))
+        feed_coverage.append(bool(feed_dates and feed_dates[-1] <= start <= max(feed_dates)))
         if feed_dates and not feed_coverage[-1]:
             reason = "лента устарела" if max(feed_dates) < start else "лента короче окна"
             short_feeds.append(f"{reason} ({feed_url})")
@@ -685,7 +698,8 @@ def web_source(src, start, end, patterns, coverage=None):
         notes.append(f"без даты пропущено {len(entries)-len(dated)}")
     if not coverage.method and min(e["published"] for e in dated) > start:
         notes.append("доступная выдача начинается позже начала окна")
-    if max(e["published"] for e in dated) < start:
+    dated_archive = coverage.method == "архив" and src.get("archive", {}).get("cards") in ("rb", "frank")
+    if max(e["published"] for e in dated) < start and not dated_archive:
         notes.append("самая свежая доступная публикация старше окна")
     in_window = [e for e in dated if start <= e["published"] < end]
     in_window.sort(key=lambda e: not bool(classify(e["title"], e["summary"], patterns)[0]))

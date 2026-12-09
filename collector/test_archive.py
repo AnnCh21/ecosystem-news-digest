@@ -105,6 +105,19 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(depth.method)
         self.assertFalse(notes)
 
+    def test_pinned_old_feed_entry_does_not_mask_a_short_feed(self):
+        entries = "".join(f"<item><title>Новость</title><link>{self.root}{hour}</link>"
+                          f"<description>Текст</description><pubDate>Tue, 08 Dec 2026 {hour}:00:00 +0300</pubDate></item>"
+                          for hour in (12, 17, 16))
+        raw = f"<rss><channel>{entries}</channel></rss>".encode()
+        depth = c.Coverage()
+        with patch.object(c, "download", return_value=(raw, self.root)), patch.object(
+            c, "archive_records", return_value=(0, ["архив недоступен"])
+        ) as archive, patch.object(c, "news_sitemaps"):
+            c.web_source({"url": self.root, "feeds": [self.root+"rss"]}, self.start, self.end, self.patterns, depth)
+        archive.assert_called_once()
+        self.assertFalse(depth.method)
+
     def test_rbc_cursor_and_article_publication_time(self):
         urls = [self.root + name for name in ("story", "promoted")]
         stamp = int(self.start.timestamp())
@@ -133,6 +146,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertGreater(depth.oldest, self.start)
 
     def test_frank_uses_publication_date_for_the_matching_link(self):
-        page = '<script>data=[{date:"2026-12-08T15:00:00+03:00",link:"/news/a"},{date:"2026-12-07T10:00:00+03:00",link:"/news/b"}]</script>'
+        page = '<script>data=[{date:"2026-12-08T15:00:00+03:00",link:"/news/a"},{link:"/news/b",date:"2026-12-07T10:00:00+03:00"}]</script>'
         dates = c.frank_dates(c.BeautifulSoup(page, "html.parser"), self.root)
         self.assertEqual(dates[self.root + "news/a"], self.start + c.timedelta(minutes=10))
+        self.assertEqual(dates[self.root + "news/b"].astimezone(c.MSK).hour, 10)
