@@ -1,0 +1,979 @@
+{
+  "sources": [
+    {
+      "name": "Т-Банк",
+      "group": "ru",
+      "url": "https://www.tbank.ru/about/news/"
+    },
+    {
+      "name": "Business Wire",
+      "group": "world",
+      "url": "https://www.businesswire.com/"
+    },
+    {
+      "name": "Ассоциация ФинТех",
+      "group": "tg",
+      "url": "https://t.me/s/fintechassociation"
+    },
+    {
+      "name": "Яндекс",
+      "group": "ru",
+      "url": "https://yandex.ru/company/news"
+    },
+    {
+      "name": "IBS Intelligence",
+      "group": "world",
+      "url": "https://ibsintelligence.com/"
+    },
+    {
+      "name": "Финуслуги",
+      "group": "tg",
+      "url": "https://t.me/s/moexfinuslugi"
+    },
+    {
+      "name": "Альфа-Банк",
+      "group": "ru",
+      "url": "https://alfabank.ru/news/"
+    },
+    {
+      "name": "Financial Times",
+      "group": "world",
+      "url": "https://www.ft.com/"
+    },
+    {
+      "name": "@sberbank",
+      "group": "tg",
+      "url": "https://t.me/s/sberbank"
+    },
+    {
+      "name": "Московский транспорт",
+      "group": "ru",
+      "url": "https://transport.mos.ru/mostrans/all_news"
+    },
+    {
+      "name": "Forbes",
+      "group": "world",
+      "url": "https://www.forbes.com/"
+    },
+    {
+      "name": "@bankvtb",
+      "group": "tg",
+      "url": "https://t.me/s/bankvtb"
+    },
+    {
+      "name": "Метро Москвы",
+      "group": "ru",
+      "url": "https://mosmetro.ru/news"
+    },
+    {
+      "name": "Bloomberg",
+      "group": "world",
+      "url": "https://www.bloomberg.com/"
+    },
+    {
+      "name": "@AlfaBank",
+      "group": "tg",
+      "url": "https://t.me/s/AlfaBank"
+    },
+    {
+      "name": "СберПресс",
+      "group": "ru",
+      "url": "https://digital.sber.ru/ru/sberpress"
+    },
+    {
+      "name": "Reuters",
+      "group": "world",
+      "url": "https://www.reuters.com/"
+    },
+    {
+      "name": "@tbank",
+      "group": "tg",
+      "url": "https://t.me/s/tbank"
+    },
+    {
+      "name": "ВТБ",
+      "group": "ru",
+      "url": "https://www.vtb.ru/about/press/"
+    },
+    {
+      "name": "WSJ",
+      "group": "world",
+      "url": "https://www.wsj.com/"
+    },
+    {
+      "name": "@mkbbank",
+      "group": "tg",
+      "url": "https://t.me/s/mkbbank"
+    },
+    {
+      "name": "Heads&Hands",
+      "group": "ru",
+      "url": "https://handh.ru/"
+    },
+    {
+      "name": "The Verge",
+      "group": "world",
+      "url": "https://www.theverge.com/",
+      "feeds": [
+        "https://www.theverge.com/rss/index.xml"
+      ]
+    },
+    {
+      "name": "@sovcombankofficial",
+      "group": "tg",
+      "url": "https://t.me/s/sovcombankofficial"
+    },
+    {
+      "name": "Frank RG",
+      "group": "ru",
+      "url": "https://frankrg.com/"
+    },
+    {
+      "name": "TechCrunch",
+      "group": "world",
+      "url": "https://techcrunch.com/",
+      "feeds": [
+        "https://techcrunch.com/feed/"
+      ]
+    },
+    {
+      "name": "@rshb_tg",
+      "group": "tg",
+      "url": "https://t.me/s/rshb_tg"
+    },
+    {
+      "name": "Ассоциация ФинТех",
+      "group": "ru",
+      "url": "https://www.fintechru.org/"
+    },
+    {
+      "name": "CNBC",
+      "group": "world",
+      "url": "https://www.cnbc.com/"
+    },
+    {
+      "name": "@psbbank",
+      "group": "tg",
+      "url": "https://t.me/s/psbbank"
+    },
+    {
+      "name": "Сайт ЦБ",
+      "group": "ru",
+      "url": "https://www.cbr.ru/development/RSS/",
+      "feeds": [
+        "https://www.cbr.ru/rss/RssPress",
+        "https://www.cbr.ru/rss/RssNews"
+      ]
+    },
+    {
+      "name": "VentureBeat",
+      "group": "world",
+      "url": "https://venturebeat.com/"
+    },
+    {
+      "name": "@Raiffeisenbankrus",
+      "group": "tg",
+      "url": "https://t.me/s/Raiffeisenbankrus"
+    },
+    {
+      "name": "ДОМ.РФ",
+      "group": "ru",
+      "url": "https://дом.рф/media/news/"
+    },
+    {
+      "name": "Business Insider",
+      "group": "world",
+      "url": "https://www.businessinsider.com/"
+    },
+    {
+      "name": "@otpbanknews",
+      "group": "tg",
+      "url": "https://t.me/s/otpbanknews"
+    },
+    {
+      "name": "ассоциация банков России",
+      "group": "ru",
+      "url": "https://www.asros.ru/"
+    },
+    {
+      "name": "CNET",
+      "group": "world",
+      "url": "https://www.cnet.com/"
+    },
+    {
+      "name": "@mts_bank_official",
+      "group": "tg",
+      "url": "https://t.me/s/mts_bank_official"
+    },
+    {
+      "name": "Ведомости",
+      "group": "ru",
+      "url": "https://www.vedomosti.ru/",
+      "feeds": [
+        "https://www.vedomosti.ru/rss/news"
+      ]
+    },
+    {
+      "name": "Engadget",
+      "group": "world",
+      "url": "https://www.engadget.com/"
+    },
+    {
+      "name": "@mybspb",
+      "group": "tg",
+      "url": "https://t.me/s/mybspb"
+    },
+    {
+      "name": "Forbes Россия",
+      "group": "ru",
+      "url": "https://forbes.ru/"
+    },
+    {
+      "name": "Inc",
+      "group": "world",
+      "url": "https://www.inc.com/"
+    },
+    {
+      "name": "@russianstandard_bank",
+      "group": "tg",
+      "url": "https://t.me/s/russianstandard_bank"
+    },
+    {
+      "name": "РБК",
+      "group": "ru",
+      "url": "https://www.rbc.ru/",
+      "feeds": [
+        "https://rssexport.rbc.ru/rbcnews/news/30/full.rss"
+      ]
+    },
+    {
+      "name": "The Information",
+      "group": "world",
+      "url": "https://www.theinformation.com/"
+    },
+    {
+      "name": "@ren_bank",
+      "group": "tg",
+      "url": "https://t.me/s/ren_bank"
+    },
+    {
+      "name": "Коммерсант",
+      "group": "ru",
+      "url": "https://www.kommersant.ru/",
+      "feeds": [
+        "https://www.kommersant.ru/RSS/news.xml"
+      ]
+    },
+    {
+      "name": "The Economist",
+      "group": "world",
+      "url": "https://www.economist.com/"
+    },
+    {
+      "name": "@tochka",
+      "group": "tg",
+      "url": "https://t.me/s/tochka"
+    },
+    {
+      "name": "Финмаркет",
+      "group": "ru",
+      "url": "https://www.finmarket.ru/"
+    },
+    {
+      "name": "Finextra",
+      "group": "world",
+      "url": "https://www.finextra.com/"
+    },
+    {
+      "name": "@ozon_bank_official",
+      "group": "tg",
+      "url": "https://t.me/s/ozon_bank_official"
+    },
+    {
+      "name": "Интерфакс",
+      "group": "ru",
+      "url": "https://www.interfax-russia.ru/"
+    },
+    {
+      "name": "Gizmodo",
+      "group": "world",
+      "url": "https://gizmodo.com/"
+    },
+    {
+      "name": "@yandexfintech",
+      "group": "tg",
+      "url": "https://t.me/s/yandexfintech"
+    },
+    {
+      "name": "Банкинформ ру",
+      "group": "ru",
+      "url": "https://bankinform.ru/news/"
+    },
+    {
+      "name": "Patently Apple — публикации редакции в X",
+      "group": "world",
+      "url": "https://x.com/PatentlyApple/articles"
+    },
+    {
+      "name": "@rwb_press_service",
+      "group": "tg",
+      "url": "https://t.me/s/rwb_press_service"
+    },
+    {
+      "name": "Adindex",
+      "group": "ru",
+      "url": "https://adindex.ru/news/"
+    },
+    {
+      "name": "The Paypers",
+      "group": "world",
+      "url": "https://thepaypers.com/",
+      "feeds": [
+        "https://thepaypers.com/rss"
+      ]
+    },
+    {
+      "name": "@insight_comcon",
+      "group": "tg",
+      "url": "https://t.me/s/insight_comcon"
+    },
+    {
+      "name": "RB.ru",
+      "group": "ru",
+      "url": "https://rb.ru/"
+    },
+    {
+      "name": "Finovate",
+      "group": "world",
+      "url": "https://finovate.com/"
+    },
+    {
+      "name": "Финтехно",
+      "group": "tg",
+      "url": "https://t.me/s/fintexno"
+    },
+    {
+      "name": "VC.ru",
+      "group": "ru",
+      "url": "https://vc.ru/"
+    },
+    {
+      "name": "Payments Dive",
+      "group": "world",
+      "url": "https://www.paymentsdive.com/"
+    },
+    {
+      "name": "Bankiros.ru",
+      "group": "tg",
+      "url": "https://t.me/s/bankirosru"
+    },
+    {
+      "name": "Sostav",
+      "group": "ru",
+      "url": "https://www.sostav.ru/"
+    },
+    {
+      "name": "American Banker",
+      "group": "world",
+      "url": "https://www.americanbanker.com/"
+    },
+    {
+      "name": "Банкста",
+      "group": "tg",
+      "url": "https://t.me/s/banksta"
+    },
+    {
+      "name": "The Bell",
+      "group": "ru",
+      "url": "https://thebell.io/"
+    },
+    {
+      "name": "Fintech Finance",
+      "group": "world",
+      "url": "https://ffnews.com/"
+    },
+    {
+      "name": "MarketOverview",
+      "group": "tg",
+      "url": "https://t.me/s/MarketOverview"
+    },
+    {
+      "name": "Банки.ру",
+      "group": "ru",
+      "url": "https://www.banki.ru/news/"
+    },
+    {
+      "name": "FinTech Futures",
+      "group": "world",
+      "url": "https://www.fintechfutures.com/"
+    },
+    {
+      "name": "@businessincognita",
+      "group": "tg",
+      "url": "https://t.me/s/businessincognita"
+    },
+    {
+      "name": "Банковское обозрение",
+      "group": "ru",
+      "url": "https://bosfera.ru/"
+    },
+    {
+      "name": "Crowdfund Insider",
+      "group": "world",
+      "url": "https://www.crowdfundinsider.com/category/fintech/"
+    },
+    {
+      "name": "Retail-loyalty",
+      "group": "ru",
+      "url": "https://retail-loyalty.org/"
+    },
+    {
+      "name": "Mashable",
+      "group": "world",
+      "url": "https://mashable.com/"
+    },
+    {
+      "name": "Retail.ru",
+      "group": "ru",
+      "url": "https://www.retail.ru/"
+    },
+    {
+      "name": "Retail Dive",
+      "group": "world",
+      "url": "https://www.retaildive.com/"
+    },
+    {
+      "name": "Oborot.ru",
+      "group": "ru",
+      "url": "https://oborot.ru/"
+    },
+    {
+      "name": "RetailWire",
+      "group": "world",
+      "url": "https://retailwire.com/"
+    },
+    {
+      "name": "Хабр",
+      "group": "ru",
+      "url": "https://habr.com/ru/feed/",
+      "feeds": [
+        "https://habr.com/ru/rss/news/"
+      ]
+    },
+    {
+      "name": "TechRadar",
+      "group": "world",
+      "url": "https://www.techradar.com/"
+    },
+    {
+      "name": "ICT",
+      "group": "ru",
+      "url": "https://ict.moscow/"
+    },
+    {
+      "name": "The Next Web",
+      "group": "world",
+      "url": "https://thenextweb.com/"
+    },
+    {
+      "name": "3DNews",
+      "group": "ru",
+      "url": "https://3dnews.ru/",
+      "feeds": [
+        "https://3dnews.ru/news/rss/"
+      ]
+    },
+    {
+      "name": "Wired",
+      "group": "world",
+      "url": "https://www.wired.com/",
+      "feeds": [
+        "https://www.wired.com/feed/rss"
+      ]
+    },
+    {
+      "name": "CNews.ru",
+      "group": "ru",
+      "url": "https://www.cnews.ru/"
+    },
+    {
+      "name": "Pandaily",
+      "group": "world",
+      "url": "https://pandaily.com/posts"
+    },
+    {
+      "name": "Банкир.ру (актуальный сайт не подтверждён)",
+      "group": "ru",
+      "url": null,
+      "note": "Адрес не подтверждён в ТЗ"
+    },
+    {
+      "name": "SCMP",
+      "group": "world",
+      "url": "https://www.scmp.com/",
+      "feeds": [
+        "https://www.scmp.com/rss/91/feed"
+      ]
+    },
+    {
+      "name": "TechNode",
+      "group": "world",
+      "url": "https://technode.com/"
+    }
+  ],
+  "companies": [
+    "Сбер",
+    "Рокет Банк",
+    "Amazon",
+    "Яндекс",
+    "Промсвязьбанк (ПСБ)",
+    "Apple",
+    "Wildberries (WB)",
+    "Халва / Совкомбанк",
+    "Google",
+    "Ozon",
+    "ОТП Банк",
+    "Microsoft",
+    "Avito",
+    "ДОМ.РФ",
+    "Alibaba",
+    "VK",
+    "БСПБ",
+    "Tencent",
+    "Т-Банк",
+    "АТБ",
+    "Baidu",
+    "ВТБ",
+    "Банк Зенит",
+    "JP Morgan",
+    "Альфа-Банк",
+    "Райффайзен Банк",
+    "Standard Chartered",
+    "X5 Group",
+    "Банк Хоум Кредит",
+    "Morgan Stanley",
+    "МТС",
+    "Россельхозбанк",
+    "Lloyds",
+    "Мегафон",
+    "Русский стандарт",
+    "ING",
+    "Ростелеком",
+    "Московский кредитный банк (МКБ)",
+    "Citi",
+    "Т2",
+    "Новиком",
+    "Bank of America",
+    "Уралсиб",
+    "Samsung",
+    "Ак Барс",
+    "Grab",
+    "Точка",
+    "Gojek",
+    "Ренессанс Банк",
+    "Rappi",
+    "Севергрупп (Лента, Нетология, О'КЕЙ)",
+    "Jio",
+    "Магнит",
+    "Line",
+    "ВкусВилл",
+    "Paypal",
+    "Рив Гош",
+    "ByteDance",
+    "Л'этуаль",
+    "Meta",
+    "Золотое Яблоко",
+    "Netflix",
+    "Lamoda",
+    "Wells Fargo",
+    "Flowwow",
+    "Goldman Sachs",
+    "Билайн",
+    "HSBC",
+    "ГПБ-Мобайл",
+    "BNP Paribas",
+    "Альфа-Мобайл",
+    "Banco Santander",
+    "Сбер Мобайл",
+    "NatWest",
+    "Т-Мобайл",
+    "UniCredit",
+    "ВТБ Мобайл",
+    "WestPac",
+    "Ситилинк",
+    "Commonwealth Bank",
+    "АФК Система",
+    "SMBC",
+    "Ингосстрах",
+    "Barclays",
+    "СОГАЗ",
+    "Deutsche Bank",
+    "Росстрахование",
+    "Facebook",
+    "Ренессанс Жизнь",
+    "Revolut",
+    "Ванта",
+    "Kaspi",
+    "АСНА",
+    "Uzum",
+    "Е-аптека",
+    "Halyk",
+    "Uteka",
+    "Mercado Libre",
+    "Инвитро",
+    "WeChat",
+    "Медси",
+    "Alipay",
+    "Здравсити",
+    "Ригла",
+    "Kakao",
+    "Аптека.ру",
+    "Rakuten",
+    "Доктор рядом",
+    "Премьер",
+    "Wink",
+    "Okko",
+    "Иви",
+    "Кинопоиск",
+    "Смотрим",
+    "VK Видео",
+    "Start",
+    "Матч ТВ",
+    "Финулуги",
+    "Финам",
+    "Оллис",
+    "HeadHunter",
+    "Бука",
+    "Golden Key",
+    "Фоксфорд",
+    "М.Видео",
+    "Koleso.ru",
+    "Технопарк",
+    "Нетология",
+    "Skillbox",
+    "Skyeng",
+    "Учи.Дома",
+    "Учи.ру",
+    "Skillfactory",
+    "UFC",
+    "Boxberry",
+    "Адамас",
+    "Hoff",
+    "Грузовичкофф",
+    "Литрес",
+    "Строки",
+    "Капсула с Марусей",
+    "Облако mail.ru",
+    "Ситидрайв",
+    "VK PLAY CLOUD",
+    "VK Музыка",
+    "Gorod Pay",
+    "Fit Service",
+    "Onlinetours",
+    "Аэроэкспресс",
+    "Кассир.ру",
+    "Додо Пицца",
+    "Urent",
+    "Ситимобил",
+    "Ostrovok",
+    "Kaspersky",
+    "Belka Car",
+    "OBI",
+    "Вкусно и точка",
+    "Плайт",
+    "КСТАТИ",
+    "Долями",
+    "Плати частями",
+    "Сплит",
+    "Подели",
+    "Частями",
+    "Мокка",
+    "ВТБ BNPL",
+    "Хоум Кредит BNPL",
+    "Travelata",
+    "Департамент инфорационных технологий"
+  ],
+  "topics": {
+    "Бесконтактная оплата": [
+      "бесконтактная оплата",
+      "оплата смартфоном",
+      "оплата часами",
+      "платёжный стикер",
+      "платёжное кольцо",
+      "токенизация карты"
+    ],
+    "QR, СБП и цифровой рубль": [
+      "оплата по QR-коду",
+      "единый платёжный QR",
+      "оплата через СБП",
+      "переводы по СБП",
+      "цифровой рубль",
+      "цифрорубль"
+    ],
+    "Биометрия и приём платежей": [
+      "оплата лицом",
+      "оплата улыбкой",
+      "биометрическая оплата",
+      "биоэквайринг",
+      "биометрический терминал",
+      "приём платежей на смартфоне",
+      "SoftPOS"
+    ],
+    "Виртуальные операторы и мобильная связь": [
+      "MVNO",
+      "МВНО",
+      "виртуальный оператор связи",
+      "банковский мобильный оператор",
+      "перенос номера",
+      "смена мобильного оператора",
+      "Travel eSIM"
+    ],
+    "Лояльность и кешбэк": [
+      "программа лояльности",
+      "бонусная программа",
+      "программа кешбэка",
+      "списание бонусов",
+      "оплата баллами",
+      "обмен миль",
+      "коалиционная программа лояльности"
+    ],
+    "Привилегии и подписки": [
+      "пакет привилегий",
+      "семейная подписка",
+      "единая подписка",
+      "подписка на сервисы",
+      "подписка на каршеринг",
+      "полётный абонемент"
+    ],
+    "Маркетплейсы банков и финтеха": [
+      "банковский маркетплейс",
+      "маркетплейс банка",
+      "витрина товаров в банковском приложении"
+    ],
+    "BNPL": [
+      "BNPL",
+      "оплата частями",
+      "сервис рассрочки",
+      "покупай сейчас — плати потом"
+    ],
+    "Супераппы": [
+      "суперапп",
+      "суперприложение",
+      "super app",
+      "мини-приложения",
+      "мини-аппы"
+    ],
+    "Приложения сотрудников и ID": [
+      "приложение для сотрудников",
+      "личный кабинет сотрудника",
+      "корпоративный суперапп",
+      "единый вход",
+      "цифровой ID",
+      "цифровое удостоверение"
+    ],
+    "Городской транспорт и билеты": [
+      "оплата проезда",
+      "транспортный кошелёк",
+      "виртуальная транспортная карта",
+      "цифровой билет",
+      "навигатор для общественного транспорта"
+    ],
+    "Автосервисы, парковка и шеринг": [
+      "оплата парковки",
+      "зона платной парковки",
+      "оплата заправки из машины",
+      "оплата платных дорог",
+      "поиск попутчиков",
+      "подписка на каршеринг"
+    ],
+    "Управление личными и семейными финансами": [
+      "мультибанкинг",
+      "счета других банков",
+      "анализ расходов",
+      "семейный бюджет",
+      "детский банк",
+      "накопительная цель",
+      "автосбережения",
+      "цифровая копилка"
+    ],
+    "Показатели банковского рынка": [
+      "отток депозитов",
+      "приток вкладов",
+      "доля безналичных платежей",
+      "средний лимит по картам",
+      "выручка финтех-направления"
+    ],
+    "Дофамин-банкинг": [
+      "дофамин-банкинг",
+      "фантех-платформа",
+      "геймификация банкинга",
+      "игровые механики в банковском приложении"
+    ],
+    "Путешествия": [
+      "сервис бронирования",
+      "бронирование туров в приложении",
+      "прямая продажа ж/д билетов",
+      "единое бронирование поездки"
+    ],
+    "Кино, контент и мессенджеры": [
+      "подписка на онлайн-кинотеатр",
+      "единый каталог фильмов",
+      "аудиокниги по подписке",
+      "встроенный мессенджер"
+    ],
+    "ИИ в фокусных сервисах": [
+      "финансовый ИИ-ассистент",
+      "ИИ-помощник в банке",
+      "агентские платежи",
+      "подбор финансовых продуктов",
+      "голосовой ассистент оператора"
+    ],
+    "ИТ-сервисы для бизнеса": [
+      "сервисы для предпринимателей",
+      "платформа для селлеров",
+      "онлайн-бухгалтерия в банке",
+      "единый рекламный кабинет"
+    ],
+    "Регулярные покупки и доставка": [
+      "повтор заказа",
+      "автозаказ продуктов",
+      "доставка по подписке",
+      "совместная корзина"
+    ],
+    "Жильё и авто": [
+      "цифровая сделка с недвижимостью",
+      "электронная регистрация сделки",
+      "покупка авто онлайн",
+      "автокредит в приложении"
+    ],
+    "Досуг": [
+      "афиша в приложении",
+      "сервис покупки билетов",
+      "бронирование мероприятий"
+    ],
+    "Здоровье": [
+      "онлайн-консультация врача",
+      "телемедицина по подписке",
+      "цифровая аптека",
+      "дистанционный мониторинг глюкозы"
+    ],
+    "Образование": [
+      "школьные сервисы в приложении",
+      "образовательная подписка",
+      "цифровой дневник в приложении"
+    ],
+    "Партнёрские сервисы и e-commerce": [
+      "интеграция службы доставки",
+      "самовывоз у партнёра",
+      "мультибрендовый пункт выдачи"
+    ],
+    "Экосистемы, банки и платформы": [
+      "neobank",
+      "Big Tech",
+      "platform economy",
+      "цифровые решения"
+    ],
+    "Платежи и кошельки": [
+      "instant payments",
+      "cross-border payments",
+      "digital wallet",
+      "BNPL",
+      "способ оплаты",
+      "технология оплаты",
+      "новый способ оплаты",
+      "платежная система",
+      "платежные системы",
+      "цифровой кошелек",
+      "pay инструмент",
+      "СБП"
+    ],
+    "Биометрия и цифровая идентификация": [
+      "biometrics",
+      "digital identity",
+      "биометрические данные",
+      "оплата взглядом"
+    ],
+    "Клиентский сервис и проверка клиентов": [
+      "customer service",
+      "KYC"
+    ],
+    "Подписки и лояльность": [
+      "программа лояльности",
+      "кэшбэк",
+      "геймификация"
+    ],
+    "Телеком": [
+      "mobile operator",
+      "MVNO",
+      "мобильная связь",
+      "мобильный оператор"
+    ],
+    "Торговля и супераппы": [
+      "super app"
+    ],
+    "ИИ, данные и голосовые сервисы": [
+      "machine learning",
+      "big data",
+      "voice assistant",
+      "artificial general intelligence",
+      "искусственный интеллект",
+      "голосовой помощник"
+    ],
+    "ИТ-инфраструктура и безопасность": [
+      "cloud computing",
+      "edge computing",
+      "интернет вещей"
+    ],
+    "Цифровые валюты и активы": [
+      "digital currency",
+      "web 3.0",
+      "цифровая валюта",
+      "цифровой рубль",
+      "цифровые активы"
+    ],
+    "Медиа, игры и иммерсивные сервисы": [
+      "cloud gaming"
+    ],
+    "Транспорт, карты и маршруты": [
+      "новый вид транспорта",
+      "транспортное решение",
+      "пассажирские сервисы",
+      "общественный транспорт",
+      "городской транспорт",
+      "наземный транспорт",
+      "речной транспорт",
+      "водный транспорт",
+      "метро Москвы",
+      "дорожное движение"
+    ],
+    "Проезд, билеты и парковка": [
+      "оплата проезда",
+      "билетная система",
+      "оплата парковки",
+      "парковочная зона",
+      "платные дороги"
+    ],
+    "Электротранспорт и прокат": [
+      "электрозарядная станция",
+      "электрозарядные станции",
+      "сервис проката"
+    ],
+    "Платёжные технологии": [
+      "эквайринг",
+      "безналичная оплата",
+      "платёжный сервис",
+      "платежный терминал",
+      "instant payment",
+      "contactless payment",
+      "payment terminal",
+      "цифровой рубль"
+    ],
+    "Программы лояльности": [
+      "кешбэк",
+      "лояльность",
+      "бонусная программа",
+      "loyalty program",
+      "loyalty programme"
+    ]
+  }
+}
