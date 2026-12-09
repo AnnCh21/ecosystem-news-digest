@@ -101,6 +101,16 @@ def download(url, timeout=12):
         return raw, response.geturl()
 
 
+def download_feed_page(url, deadline):
+    try:
+        return download(url)
+    except (OSError, IncompleteRead) as exc:
+        code = getattr(exc, "code", None)
+        if (code is not None and code < 500) or monotonic() >= deadline:
+            raise
+        return download(url, timeout=25)
+
+
 def clean(value):
     return " ".join(str(value or "").split())
 
@@ -208,6 +218,17 @@ def article(url):
         pub = frank_dates(soup, base).get(public_url(base, base))
     title = meta("og:title")
     desc = meta("description") or meta("og:description")
+    if (urlsplit(base).hostname or "").split(".")[-2:] == ["rbc", "ru"]:
+        state = soup.select_one("script#__NEXT_DATA__")
+        if state:
+            try:
+                story = json.loads(state.get_text())["props"]["pageProps"]["material"]
+                if story.get("id") == urlsplit(base).path.rstrip("/").split("/")[-1]:
+                    pub = timestamp(story.get("publishDate")) or pub
+                    title = story.get("title") or title
+                    desc = story.get("anonsText") or story.get("seoDescription") or desc
+            except (KeyError, AttributeError, TypeError, ValueError):
+                pass
     for node in soup.select('script[type="application/ld+json"]'):
         try:
             data = json.loads(node.get_text())
@@ -538,12 +559,7 @@ def rbc_archive(endpoint, start, end, records, coverage, deadline, patterns):
             break
         try:
             page_url = f"{endpoint}/lastDate/{cursor}/limit/50"
-            try:
-                raw, base = download(page_url, timeout=20)
-            except (OSError, IncompleteRead) as exc:
-                if getattr(exc, "code", 0) in (401, 403, 404, 429) or monotonic() >= deadline:
-                    raise
-                raw, base = download(page_url, timeout=25)
+            raw, base = download_feed_page(page_url, deadline)
             entries = json.loads(raw)["items"]
             times = [int(entry["publish_date_t"]) for entry in entries]
             if not times or min(times) >= cursor:
@@ -574,7 +590,7 @@ def rbc_archive(endpoint, start, end, records, coverage, deadline, patterns):
         notes.append("РБК: не достигнуто начало окна по страницам ленты")
     # The feed may promote an older article. Use the article's publication metadata.
     urls = sorted(links, key=lambda url: not classify(links[url], "", patterns)[0])
-    failed = 0
+    failures = Counter()
     with ThreadPoolExecutor(max_workers=6) as pool:
         for i in range(0, len(urls), 6):
             if monotonic() >= deadline:
@@ -588,11 +604,11 @@ def rbc_archive(endpoint, start, end, records, coverage, deadline, patterns):
                         coverage.observe([row["published"]])
                         records[row["source_url"]] = row
                     else:
-                        failed += 1
-                except Exception:
-                    failed += 1
-    if failed:
-        notes.append(f"РБК: у {failed} статей не удалось подтвердить дату или заголовок")
+                        failures["без даты или заголовка"] += 1
+                except Exception as exc:
+                    failures[clean(exc)[:100]] += 1
+    for reason, count in failures.most_common():
+        notes.append(f"РБК: {reason} ({count})")
     return notes
 
 
@@ -632,7 +648,7 @@ def web_source(src, start, end, patterns, coverage=None):
         while url and url not in pages and len(pages) < 32 and monotonic() < deadline:
             pages.add(url)
             try:
-                raw, base = download(url)
+                raw, base = download_feed_page(url, deadline)
                 batch = feed(raw, base)
                 records.update((e["source_url"],e) for e in batch)
                 page_dates = [e["published"] for e in batch if e["published"]]

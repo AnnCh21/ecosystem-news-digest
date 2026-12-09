@@ -135,6 +135,16 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(notes)
         self.assertEqual([r["source_url"] for r in records.values() if self.start <= r["published"] < self.end], urls[:1])
 
+    def test_rbc_article_uses_matching_material_and_its_publication_time(self):
+        url = "https://www.rbc.ru/rbcfreenews/test-story"
+        story = {"id": "test-story", "title": "Событие", "anonsText": "Описание",
+                 "publishDate": self.start.isoformat(), "modifDate": self.end.isoformat()}
+        raw = ('<script id="__NEXT_DATA__">' + json.dumps({"props": {"pageProps": {"material": story}}}) + '</script>').encode()
+        with patch.object(c, "download", return_value=(raw, url)):
+            row = c.article(url)
+        self.assertEqual(row["published"], self.start)
+        self.assertEqual(row["summary"], "Описание")
+
     def test_telegram_short_history_reports_gap(self):
         raw = b'<div class="tgme_widget_message" data-post="example/10"><a class="tgme_widget_message_date"><time datetime="2026-12-09T09:00:00Z"></time></a><div class="tgme_widget_message_text">News</div></div>'
         depth = c.Coverage()

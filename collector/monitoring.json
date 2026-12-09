@@ -292,6 +292,10 @@
       "name": "Коммерсант",
       "group": "ru",
       "url": "https://www.kommersant.ru/",
+      "archive": {
+        "url": "https://www.kommersant.ru/archive/news",
+        "links": "h2 a[href*='/doc/']"
+      },
       "feeds": [
         "https://www.kommersant.ru/RSS/news.xml"
       ]
