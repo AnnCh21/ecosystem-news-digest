@@ -7,106 +7,179 @@
       "press_api": {
         "url": "https://cfg.tbank-online.com/about/public/api/news/platform/v1/getArticles",
         "articles": "https://www.tbank-online.com/about/news/"
-      }
+      },
+      "required_sections": [
+        "Пресс-центр"
+      ]
     },
     {
       "name": "Business Wire",
       "group": "world",
-      "url": "https://www.businesswire.com/"
+      "url": "https://www.businesswire.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "Ассоциация ФинТех",
       "group": "tg",
-      "url": "https://t.me/s/fintechassociation"
+      "url": "https://t.me/s/fintechassociation",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Яндекс",
       "group": "ru",
       "url": "https://yandex.ru/company/news",
-      "yandex_news": true
+      "yandex_news": true,
+      "required_sections": [
+        "Пресс-центр"
+      ]
     },
     {
       "name": "IBS Intelligence",
       "group": "world",
-      "url": "https://ibsintelligence.com/"
+      "url": "https://ibsintelligence.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "Финуслуги",
       "group": "tg",
-      "url": "https://t.me/s/moexfinuslugi"
+      "url": "https://t.me/s/moexfinuslugi",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Альфа-Банк",
       "group": "ru",
-      "url": "https://alfabank.ru/news/"
+      "url": "https://alfabank.ru/news/",
+      "required_sections": [
+        "Пресс-центр"
+      ]
     },
     {
       "name": "Financial Times",
       "group": "world",
       "url": "https://www.ft.com/",
       "feeds": [
-        "https://www.ft.com/rss/home/international"
+        "https://www.ft.com/rss/home/international",
+        "https://www.ft.com/companies/technology?format=rss"
       ],
-      "feed_scope": "RSS содержит подборку международной главной страницы"
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.ft.com/rss/home/international": [
+          "Подборка международной главной"
+        ],
+        "https://www.ft.com/companies/technology?format=rss": [
+          "Технологии"
+        ]
+      }
     },
     {
       "name": "@sberbank",
       "group": "tg",
-      "url": "https://t.me/s/sberbank"
+      "url": "https://t.me/s/sberbank",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Московский транспорт",
       "group": "ru",
-      "url": "https://transport.mos.ru/mostrans/all_news"
+      "url": "https://transport.mos.ru/mostrans/all_news",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "Forbes",
       "group": "world",
-      "url": "https://www.forbes.com/"
+      "url": "https://www.forbes.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "@bankvtb",
       "group": "tg",
-      "url": "https://t.me/s/bankvtb"
+      "url": "https://t.me/s/bankvtb",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Метро Москвы",
       "group": "ru",
-      "url": "https://mosmetro.ru/news"
+      "url": "https://mosmetro.ru/news",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "Bloomberg",
       "group": "world",
       "url": "https://www.bloomberg.com/",
       "feeds": [
-        "https://feeds.bloomberg.com/technology/news.rss"
+        "https://feeds.bloomberg.com/technology/news.rss",
+        "https://feeds.bloomberg.com/markets/news.rss"
       ],
-      "feed_scope": "RSS охватывает раздел Technology"
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://feeds.bloomberg.com/technology/news.rss": [
+          "Технологии"
+        ],
+        "https://feeds.bloomberg.com/markets/news.rss": [
+          "Рынки"
+        ]
+      }
     },
     {
       "name": "@AlfaBank",
       "group": "tg",
-      "url": "https://t.me/s/AlfaBank"
+      "url": "https://t.me/s/AlfaBank",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "СберПресс",
       "group": "ru",
-      "url": "https://digital.sber.ru/ru/sberpress"
+      "url": "https://digital.sber.ru/ru/sberpress",
+      "required_sections": [
+        "Пресс-центр"
+      ]
     },
     {
       "name": "Reuters",
       "group": "world",
-      "url": "https://www.reuters.com/"
+      "url": "https://www.reuters.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "@tbank",
       "group": "tg",
-      "url": "https://t.me/s/tbank"
+      "url": "https://t.me/s/tbank",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "ВТБ",
       "group": "ru",
-      "url": "https://www.vtb.ru/about/press/"
+      "url": "https://www.vtb.ru/about/press/",
+      "required_sections": [
+        "Пресс-центр"
+      ]
     },
     {
       "name": "WSJ",
@@ -114,19 +187,39 @@
       "url": "https://www.wsj.com/",
       "feeds": [
         "https://feeds.content.dowjones.io/public/rss/WSJcomUSBusiness",
-        "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain"
+        "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain",
+        "https://feeds.content.dowjones.io/public/rss/RSSWSJD"
       ],
-      "feed_scope": "RSS охватывают разделы бизнеса и рынков"
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://feeds.content.dowjones.io/public/rss/WSJcomUSBusiness": [
+          "Бизнес США"
+        ],
+        "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain": [
+          "Рынки"
+        ],
+        "https://feeds.content.dowjones.io/public/rss/RSSWSJD": [
+          "Технологии"
+        ]
+      }
     },
     {
       "name": "@mkbbank",
       "group": "tg",
-      "url": "https://t.me/s/mkbbank"
+      "url": "https://t.me/s/mkbbank",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Heads&Hands",
       "group": "ru",
-      "url": "https://handh.ru/"
+      "url": "https://handh.ru/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "The Verge",
@@ -134,12 +227,23 @@
       "url": "https://www.theverge.com/",
       "feeds": [
         "https://www.theverge.com/rss/index.xml"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.theverge.com/rss/index.xml": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "@sovcombankofficial",
       "group": "tg",
-      "url": "https://t.me/s/sovcombankofficial"
+      "url": "https://t.me/s/sovcombankofficial",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Frank RG",
@@ -149,7 +253,10 @@
         "url": "https://frankrg.com/news",
         "links": "a.news-card[href]",
         "cards": "frank"
-      }
+      },
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "TechCrunch",
@@ -157,12 +264,23 @@
       "url": "https://techcrunch.com/",
       "feeds": [
         "https://techcrunch.com/feed/"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://techcrunch.com/feed/": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "@rshb_tg",
       "group": "tg",
-      "url": "https://t.me/s/rshb_tg"
+      "url": "https://t.me/s/rshb_tg",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Ассоциация ФинТех",
@@ -171,17 +289,26 @@
       "archive": {
         "url": "https://www.fintechru.org/press-center/",
         "links": "a[href^='/press-center/']"
-      }
+      },
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "CNBC",
       "group": "world",
-      "url": "https://www.cnbc.com/"
+      "url": "https://www.cnbc.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "@psbbank",
       "group": "tg",
-      "url": "https://t.me/s/psbbank"
+      "url": "https://t.me/s/psbbank",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Сайт ЦБ",
@@ -190,32 +317,67 @@
       "feeds": [
         "https://www.cbr.ru/rss/RssPress",
         "https://www.cbr.ru/rss/RssNews"
-      ]
+      ],
+      "required_sections": [
+        "Пресс-релизы",
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.cbr.ru/rss/RssPress": [
+          "Пресс-релизы"
+        ],
+        "https://www.cbr.ru/rss/RssNews": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "VentureBeat",
       "group": "world",
-      "url": "https://venturebeat.com/"
+      "url": "https://venturebeat.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "@Raiffeisenbankrus",
       "group": "tg",
-      "url": "https://t.me/s/Raiffeisenbankrus"
+      "url": "https://t.me/s/Raiffeisenbankrus",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "ДОМ.РФ",
       "group": "ru",
-      "url": "https://дом.рф/media/news/"
+      "url": "https://дом.рф/media/news/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "Business Insider",
       "group": "world",
-      "url": "https://www.businessinsider.com/"
+      "url": "https://www.businessinsider.com/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://feeds.businessinsider.com/custom/all"
+      ],
+      "feed_sections": {
+        "https://feeds.businessinsider.com/custom/all": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "@otpbanknews",
       "group": "tg",
-      "url": "https://t.me/s/otpbanknews"
+      "url": "https://t.me/s/otpbanknews",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "ассоциация банков России",
@@ -224,17 +386,34 @@
       "archive": {
         "url": "https://www.asros.ru/news/asros/",
         "links": "a.news-card__title[href]"
-      }
+      },
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "CNET",
       "group": "world",
-      "url": "https://www.cnet.com/"
+      "url": "https://www.cnet.com/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://www.cnet.com/rss/all/"
+      ],
+      "feed_sections": {
+        "https://www.cnet.com/rss/all/": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "@mts_bank_official",
       "group": "tg",
-      "url": "https://t.me/s/mts_bank_official"
+      "url": "https://t.me/s/mts_bank_official",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Ведомости",
@@ -242,32 +421,67 @@
       "url": "https://www.vedomosti.ru/",
       "feeds": [
         "https://www.vedomosti.ru/rss/news"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.vedomosti.ru/rss/news": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Engadget",
       "group": "world",
-      "url": "https://www.engadget.com/"
+      "url": "https://www.engadget.com/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://www.engadget.com/category/news/feed/",
+        "https://www.engadget.com/feed/"
+      ],
+      "feed_sections": {
+        "https://www.engadget.com/category/news/feed/": [
+          "Новости"
+        ],
+        "https://www.engadget.com/feed/": [
+          "Общая лента"
+        ]
+      }
     },
     {
       "name": "@mybspb",
       "group": "tg",
-      "url": "https://t.me/s/mybspb"
+      "url": "https://t.me/s/mybspb",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Forbes Россия",
       "group": "ru",
-      "url": "https://forbes.ru/"
+      "url": "https://forbes.ru/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "Inc",
       "group": "world",
-      "url": "https://www.inc.com/"
+      "url": "https://www.inc.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "@russianstandard_bank",
       "group": "tg",
-      "url": "https://t.me/s/russianstandard_bank"
+      "url": "https://t.me/s/russianstandard_bank",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "РБК",
@@ -276,17 +490,31 @@
       "rbc_archive": "https://www.rbc.ru/v10/ajax/get-news-feed/project/rbcnews.lastnews",
       "feeds": [
         "https://rssexport.rbc.ru/rbcnews/news/30/full.rss"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://rssexport.rbc.ru/rbcnews/news/30/full.rss": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "The Information",
       "group": "world",
-      "url": "https://www.theinformation.com/"
+      "url": "https://www.theinformation.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "@ren_bank",
       "group": "tg",
-      "url": "https://t.me/s/ren_bank"
+      "url": "https://t.me/s/ren_bank",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Коммерсант",
@@ -298,21 +526,43 @@
       },
       "feeds": [
         "https://www.kommersant.ru/RSS/news.xml"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.kommersant.ru/RSS/news.xml": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "The Economist",
       "group": "world",
       "url": "https://www.economist.com/",
       "feeds": [
-        "https://www.economist.com/business/rss.xml"
+        "https://www.economist.com/business/rss.xml",
+        "https://www.economist.com/finance-and-economics/rss.xml"
       ],
-      "feed_scope": "RSS охватывает раздел Business"
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.economist.com/business/rss.xml": [
+          "Бизнес"
+        ],
+        "https://www.economist.com/finance-and-economics/rss.xml": [
+          "Финансы и экономика"
+        ]
+      }
     },
     {
       "name": "@tochka",
       "group": "tg",
-      "url": "https://t.me/s/tochka"
+      "url": "https://t.me/s/tochka",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Финмаркет",
@@ -324,33 +574,63 @@
       ],
       "archive": {
         "url": "https://www.finmarket.ru/news/",
-        "links": "a[href*='/news/']"
+        "links": "a[href*='/news/']",
+        "sections": [
+          "Новости"
+        ]
+      },
+      "required_sections": [
+        "Новости",
+        "Главные новости"
+      ],
+      "feed_sections": {
+        "https://www.finmarket.ru/rss.asp": [
+          "Новости"
+        ],
+        "https://www.finmarket.ru/rss/mainnews.asp": [
+          "Главные новости"
+        ]
       }
     },
     {
       "name": "Finextra",
       "group": "world",
-      "url": "https://www.finextra.com/"
+      "url": "https://www.finextra.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "@ozon_bank_official",
       "group": "tg",
-      "url": "https://t.me/s/ozon_bank_official"
+      "url": "https://t.me/s/ozon_bank_official",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Интерфакс",
       "group": "ru",
-      "url": "https://www.interfax-russia.ru/"
+      "url": "https://www.interfax-russia.ru/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "Gizmodo",
       "group": "world",
-      "url": "https://gizmodo.com/"
+      "url": "https://gizmodo.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "@yandexfintech",
       "group": "tg",
-      "url": "https://t.me/s/yandexfintech"
+      "url": "https://t.me/s/yandexfintech",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Банкинформ ру",
@@ -358,22 +638,39 @@
       "url": "https://bankinform.ru/news/",
       "feeds": [
         "https://bankinform.ru/news/rss"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://bankinform.ru/news/rss": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Patently Apple — публикации редакции в X",
       "group": "world",
-      "url": "https://x.com/PatentlyApple/articles"
+      "url": "https://x.com/PatentlyApple/articles",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "@rwb_press_service",
       "group": "tg",
-      "url": "https://t.me/s/rwb_press_service"
+      "url": "https://t.me/s/rwb_press_service",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Adindex",
       "group": "ru",
-      "url": "https://adindex.ru/news/"
+      "url": "https://adindex.ru/news/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "The Paypers",
@@ -381,12 +678,23 @@
       "url": "https://thepaypers.com/",
       "feeds": [
         "https://thepaypers.com/rss"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://thepaypers.com/rss": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "@insight_comcon",
       "group": "tg",
-      "url": "https://t.me/s/insight_comcon"
+      "url": "https://t.me/s/insight_comcon",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "RB.ru",
@@ -400,17 +708,42 @@
         "links": "a.materials-item__title[href], a.materials-main__title[href]",
         "numbered": true,
         "cards": "rb"
+      },
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://rb.ru/feeds/news_ex/"
+      ],
+      "feed_sections": {
+        "https://rb.ru/feeds/news_ex/": [
+          "Новости"
+        ]
       }
     },
     {
       "name": "Finovate",
       "group": "world",
-      "url": "https://finovate.com/"
+      "url": "https://finovate.com/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://finovate.com/feed/"
+      ],
+      "feed_sections": {
+        "https://finovate.com/feed/": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Финтехно",
       "group": "tg",
-      "url": "https://t.me/s/fintexno"
+      "url": "https://t.me/s/fintexno",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "VC.ru",
@@ -418,7 +751,15 @@
       "url": "https://vc.ru/",
       "feeds": [
         "https://vc.ru/rss"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://vc.ru/rss": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Payments Dive",
@@ -426,27 +767,63 @@
       "url": "https://www.paymentsdive.com/",
       "feeds": [
         "https://www.paymentsdive.com/feeds/news/"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.paymentsdive.com/feeds/news/": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Bankiros.ru",
       "group": "tg",
-      "url": "https://t.me/s/bankirosru"
+      "url": "https://t.me/s/bankirosru",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Sostav",
       "group": "ru",
-      "url": "https://www.sostav.ru/"
+      "url": "https://www.sostav.ru/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://www.sostav.ru/rss"
+      ],
+      "feed_sections": {
+        "https://www.sostav.ru/rss": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "American Banker",
       "group": "world",
-      "url": "https://www.americanbanker.com/"
+      "url": "https://www.americanbanker.com/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://www.americanbanker.com/feed?rss=true"
+      ],
+      "feed_sections": {
+        "https://www.americanbanker.com/feed?rss=true": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Банкста",
       "group": "tg",
-      "url": "https://t.me/s/banksta"
+      "url": "https://t.me/s/banksta",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "The Bell",
@@ -454,17 +831,39 @@
       "url": "https://thebell.io/",
       "feeds": [
         "https://thebell.io/feed"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://thebell.io/feed": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Fintech Finance",
       "group": "world",
-      "url": "https://ffnews.com/"
+      "url": "https://ffnews.com/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://ffnews.com/feed"
+      ],
+      "feed_sections": {
+        "https://ffnews.com/feed": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "MarketOverview",
       "group": "tg",
-      "url": "https://t.me/s/MarketOverview"
+      "url": "https://t.me/s/MarketOverview",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Банки.ру",
@@ -472,17 +871,31 @@
       "url": "https://www.banki.ru/news/",
       "feeds": [
         "https://www.banki.ru/xml/news.rss"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.banki.ru/xml/news.rss": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "FinTech Futures",
       "group": "world",
-      "url": "https://www.fintechfutures.com/"
+      "url": "https://www.fintechfutures.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "@businessincognita",
       "group": "tg",
-      "url": "https://t.me/s/businessincognita"
+      "url": "https://t.me/s/businessincognita",
+      "required_sections": [
+        "Посты канала"
+      ]
     },
     {
       "name": "Банковское обозрение",
@@ -490,22 +903,59 @@
       "url": "https://bosfera.ru/",
       "feeds": [
         "https://bosfera.ru/rss.xml"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://bosfera.ru/rss.xml": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Crowdfund Insider",
       "group": "world",
-      "url": "https://www.crowdfundinsider.com/category/fintech/"
+      "url": "https://www.crowdfundinsider.com/category/fintech/",
+      "required_sections": [
+        "Финтех"
+      ],
+      "feeds": [
+        "https://www.crowdfundinsider.com/category/fintech/feed/",
+        "https://www.crowdfundinsider.com/feed/"
+      ],
+      "feed_sections": {
+        "https://www.crowdfundinsider.com/category/fintech/feed/": [
+          "Финтех"
+        ],
+        "https://www.crowdfundinsider.com/feed/": [
+          "Общая лента"
+        ]
+      }
     },
     {
       "name": "Retail-loyalty",
       "group": "ru",
-      "url": "https://retail-loyalty.org/"
+      "url": "https://retail-loyalty.org/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "Mashable",
       "group": "world",
-      "url": "https://mashable.com/"
+      "url": "https://mashable.com/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://mashable.com/feeds/rss/all"
+      ],
+      "feed_sections": {
+        "https://mashable.com/feeds/rss/all": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Retail.ru",
@@ -513,7 +963,15 @@
       "url": "https://www.retail.ru/",
       "feeds": [
         "https://www.retail.ru/rss/news/"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.retail.ru/rss/news/": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Retail Dive",
@@ -521,7 +979,15 @@
       "url": "https://www.retaildive.com/",
       "feeds": [
         "https://www.retaildive.com/feeds/news/"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.retaildive.com/feeds/news/": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Oborot.ru",
@@ -529,12 +995,23 @@
       "url": "https://oborot.ru/",
       "feeds": [
         "https://oborot.ru/feed/"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://oborot.ru/feed/": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "RetailWire",
       "group": "world",
-      "url": "https://retailwire.com/"
+      "url": "https://retailwire.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "Хабр",
@@ -542,22 +1019,47 @@
       "url": "https://habr.com/ru/feed/",
       "feeds": [
         "https://habr.com/ru/rss/news/"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://habr.com/ru/rss/news/": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "TechRadar",
       "group": "world",
-      "url": "https://www.techradar.com/"
+      "url": "https://www.techradar.com/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://www.techradar.com/feeds.xml"
+      ],
+      "feed_sections": {
+        "https://www.techradar.com/feeds.xml": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "ICT",
       "group": "ru",
-      "url": "https://ict.moscow/"
+      "url": "https://ict.moscow/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "The Next Web",
       "group": "world",
-      "url": "https://thenextweb.com/"
+      "url": "https://thenextweb.com/",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "3DNews",
@@ -565,7 +1067,15 @@
       "url": "https://3dnews.ru/",
       "feeds": [
         "https://3dnews.ru/news/rss/"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://3dnews.ru/news/rss/": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "Wired",
@@ -573,23 +1083,112 @@
       "url": "https://www.wired.com/",
       "feeds": [
         "https://www.wired.com/feed/rss"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.wired.com/feed/rss": [
+          "Новости"
+        ]
+      }
     },
     {
       "name": "CNews.ru",
       "group": "ru",
-      "url": "https://www.cnews.ru/"
+      "url": "https://www.cnews.ru/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://www.cnews.ru/inc/rss/news.xml",
+        "https://www.cnews.ru/inc/rss/news_line.xml",
+        "https://www.cnews.ru/inc/rss/biz.xml",
+        "https://www.cnews.ru/inc/rss/banks.xml",
+        "https://www.cnews.ru/inc/rss/telecom.xml",
+        "https://www.cnews.ru/inc/rss/internet.xml",
+        "https://www.cnews.ru/inc/rss/safe.xml",
+        "https://www.cnews.ru/inc/rss/analytics.xml",
+        "https://www.cnews.ru/inc/rss/gov.xml",
+        "https://www.cnews.ru/inc/rss/corp.xml",
+        "https://www.cnews.ru/inc/rss/rss_open.xml",
+        "https://www.cnews.ru/inc/rss/agenda.xml",
+        "https://www.cnews.ru/inc/rss/ejustice.xml",
+        "https://www.cnews.ru/inc/rss/news_top.xml",
+        "https://www.cnews.ru/inc/rss/news_top_nodesc.xml",
+        "https://www.cnews.ru/inc/rss/zoom_top.xml",
+        "https://www.cnews.ru/inc/rss/zoom_blog.xml"
+      ],
+      "feed_sections": {
+        "https://www.cnews.ru/inc/rss/news.xml": [
+          "Новости"
+        ],
+        "https://www.cnews.ru/inc/rss/news_line.xml": [
+          "Лента новостей"
+        ],
+        "https://www.cnews.ru/inc/rss/biz.xml": [
+          "Бизнес"
+        ],
+        "https://www.cnews.ru/inc/rss/banks.xml": [
+          "Банки"
+        ],
+        "https://www.cnews.ru/inc/rss/telecom.xml": [
+          "Телеком"
+        ],
+        "https://www.cnews.ru/inc/rss/internet.xml": [
+          "Интернет"
+        ],
+        "https://www.cnews.ru/inc/rss/safe.xml": [
+          "Безопасность"
+        ],
+        "https://www.cnews.ru/inc/rss/analytics.xml": [
+          "Аналитика"
+        ],
+        "https://www.cnews.ru/inc/rss/gov.xml": [
+          "Госсектор"
+        ],
+        "https://www.cnews.ru/inc/rss/corp.xml": [
+          "Интеграция"
+        ],
+        "https://www.cnews.ru/inc/rss/rss_open.xml": [
+          "Открытое ПО"
+        ],
+        "https://www.cnews.ru/inc/rss/agenda.xml": [
+          "Мероприятия"
+        ],
+        "https://www.cnews.ru/inc/rss/ejustice.xml": [
+          "Правосудие"
+        ],
+        "https://www.cnews.ru/inc/rss/news_top.xml": [
+          "Главные новости"
+        ],
+        "https://www.cnews.ru/inc/rss/news_top_nodesc.xml": [
+          "Главные новости без лидов"
+        ],
+        "https://www.cnews.ru/inc/rss/zoom_top.xml": [
+          "Zoom"
+        ],
+        "https://www.cnews.ru/inc/rss/zoom_blog.xml": [
+          "Блог Zoom"
+        ]
+      }
     },
     {
       "name": "Pandaily",
       "group": "world",
-      "url": "https://pandaily.com/posts"
+      "url": "https://pandaily.com/posts",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "Банкир.ру (актуальный сайт не подтверждён)",
       "group": "ru",
       "url": null,
-      "note": "Адрес не подтверждён в ТЗ"
+      "note": "Адрес не подтверждён в ТЗ",
+      "required_sections": [
+        "Новости"
+      ]
     },
     {
       "name": "SCMP",
@@ -597,12 +1196,130 @@
       "url": "https://www.scmp.com/",
       "feeds": [
         "https://www.scmp.com/rss/91/feed"
-      ]
+      ],
+      "required_sections": [
+        "Новости"
+      ],
+      "feed_sections": {
+        "https://www.scmp.com/rss/91/feed": [
+          "Рубрика RSS 91"
+        ]
+      }
     },
     {
       "name": "TechNode",
       "group": "world",
-      "url": "https://technode.com/"
+      "url": "https://technode.com/",
+      "required_sections": [
+        "Новости"
+      ],
+      "feeds": [
+        "https://technode.com/feed/"
+      ],
+      "feed_sections": {
+        "https://technode.com/feed/": [
+          "Новости"
+        ]
+      }
+    },
+    {
+      "name": "РБК (@rbc_news)",
+      "group": "tg",
+      "url": "https://t.me/s/rbc_news",
+      "publisher_reference": "https://www.rbc.ru/",
+      "required_sections": [
+        "Посты канала"
+      ]
+    },
+    {
+      "name": "Frank RG (@frank_rg)",
+      "group": "tg",
+      "url": "https://t.me/s/frank_rg",
+      "publisher_reference": "https://frankrg.com/",
+      "required_sections": [
+        "Посты канала"
+      ]
+    },
+    {
+      "name": "Ассоциация банков России (@asros_ru)",
+      "group": "tg",
+      "url": "https://t.me/s/asros_ru",
+      "publisher_reference": "https://www.asros.ru/",
+      "required_sections": [
+        "Посты канала"
+      ]
+    },
+    {
+      "name": "Банкинформ (@bankinform_ru)",
+      "group": "tg",
+      "url": "https://t.me/s/bankinform_ru",
+      "publisher_reference": "https://bankinform.ru/news",
+      "required_sections": [
+        "Посты канала"
+      ]
+    },
+    {
+      "name": "Retail.ru (@retail_ru)",
+      "group": "tg",
+      "url": "https://t.me/s/retail_ru",
+      "publisher_reference": "https://www.retail.ru/",
+      "required_sections": [
+        "Посты канала"
+      ]
+    },
+    {
+      "name": "Sostav (@sostav)",
+      "group": "tg",
+      "url": "https://t.me/s/sostav",
+      "publisher_reference": "https://www.sostav.ru/",
+      "required_sections": [
+        "Посты канала"
+      ]
+    },
+    {
+      "name": "AdIndex (@adindex)",
+      "group": "tg",
+      "url": "https://t.me/s/adindex",
+      "publisher_reference": "https://adindex.ru/",
+      "required_sections": [
+        "Посты канала"
+      ]
+    },
+    {
+      "name": "The Bell (@thebell_io)",
+      "group": "tg",
+      "url": "https://t.me/s/thebell_io",
+      "publisher_reference": "https://thebell.io/",
+      "required_sections": [
+        "Посты канала"
+      ]
+    },
+    {
+      "name": "The Bell Tech (@Bell_tech)",
+      "group": "tg",
+      "url": "https://t.me/s/Bell_tech",
+      "publisher_reference": "https://thebell.io/",
+      "required_sections": [
+        "Посты канала"
+      ]
+    },
+    {
+      "name": "Bell.Инвестиции (@thebell_invest)",
+      "group": "tg",
+      "url": "https://t.me/s/thebell_invest",
+      "publisher_reference": "https://thebell.io/",
+      "required_sections": [
+        "Посты канала"
+      ]
+    },
+    {
+      "name": "Коммерсантъ (@kommersant)",
+      "group": "tg",
+      "url": "https://t.me/s/kommersant",
+      "publisher_reference": "https://www.kommersant.ru/doc/5270909",
+      "required_sections": [
+        "Посты канала"
+      ]
     }
   ],
   "companies": [

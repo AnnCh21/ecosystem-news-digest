@@ -5,7 +5,7 @@ import io
 from http.client import IncompleteRead
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html import escape
@@ -246,7 +246,7 @@ def article(url):
     h1 = soup.find("h1")
     content = soup.find("article") or soup.find("main") or soup
     if not pub:
-        date_node = content.select_one('[itemprop="datePublished"], article time[datetime]')
+        date_node = soup.select_one('[itemprop="datePublished"], time.published[datetime], time[pubdate][datetime]')
         if date_node:
             pub = timestamp(date_node.get("datetime") or date_node.get("content"))
     if not desc:
@@ -317,12 +317,13 @@ def frank_dates(soup, base):
     return dates
 
 
-def news_sitemaps(root, start, end, records, deadline, configured=()):
+def news_sitemaps(root, start, end, records, deadline, configured=(), coverage=None):
     """Use publisher-declared news maps. Ordinary sitemap lastmod is not a publication time."""
+    coverage = coverage or Coverage()
     declared = list(configured)
     if not declared:
         try:
-            rules, base = download(urljoin(root, "/robots.txt"))
+            rules, base = coverage.read(urljoin(root, "/robots.txt"), "robots.txt")
         except Exception:
             return
         declared = [public_url(base, value.strip()) for value in
@@ -337,7 +338,7 @@ def news_sitemaps(root, start, end, records, deadline, configured=()):
             continue
         seen.add(url)
         try:
-            raw, base = download(url, timeout=20)
+            raw, base = coverage.read(url, "sitemap", timeout=20)
             tree = ET.fromstring(raw)
         except Exception:
             continue
@@ -375,7 +376,10 @@ def news_sitemaps(root, start, end, records, deadline, configured=()):
                     row = job.result()
                     if row["published"] and start <= row["published"] < end and row["title"]:
                         records[source] = row
-                except Exception:
+                    elif not row["published"]:
+                        coverage.gaps[source] = "sitemap: в статье нет времени первоначальной публикации"
+                except Exception as exc:
+                    coverage.gaps[source] = clean(exc)
                     continue
 
 
@@ -383,6 +387,24 @@ def news_sitemaps(root, start, end, records, deadline, configured=()):
 class Coverage:
     oldest: datetime = None
     method: str = ""
+    routes: list = field(default_factory=list)
+    gaps: dict = field(default_factory=dict)
+    sections_at_start: set = field(default_factory=set)
+    api_total: int = None
+
+    def read(self, url, kind, sections=(), *, deadline=None, timeout=12):
+        record = {"url": url, "kind": kind, "sections": list(sections)}
+        self.routes.append(record)
+        try:
+            if deadline is not None:
+                raw, base = download_feed_page(url, deadline)
+            else:
+                raw, base = download(url) if timeout == 12 else download(url, timeout=timeout)
+        except Exception as exc:
+            record["error"] = clean(exc)
+            raise
+        record["response_url"] = base
+        return raw, base
 
     def observe(self, dates):
         for dt in dates:
@@ -391,12 +413,14 @@ class Coverage:
 
 
 def archive_records(src, start, end, root, cache, records, deadline, coverage=None):
+    coverage = coverage or Coverage()
     archive = src.get("archive", {})
     page = archive.get("url", root)
     seen_pages, seen_urls, notes = set(), set(), []
     failed = undated = pages = 0
-    pending = {}
     number, total_pages = 1, 0
+    pending = {}
+    sections = archive.get("sections", src.get("required_sections", ["Новости"]))
     reached = False
     with ThreadPoolExecutor(max_workers=4) as pool:
         while number <= 60:
@@ -409,8 +433,11 @@ def archive_records(src, start, end, root, cache, records, deadline, coverage=No
                 try:
                     if prefetch is not None and attempt == 0:
                         raw, base = prefetch.result()
+                    elif page in cache:
+                        raw, base = cache[page]
+                        coverage.routes.append(dict(kind="архив", url=page, response_url=base, sections=sections))
                     else:
-                        raw, base = cache[page] if page in cache else download(page, timeout=25)
+                        raw, base = coverage.read(page, "архив", sections, timeout=25)
                     error = None
                     break
                 except (OSError, EOFError, IncompleteRead) as exc:
@@ -458,11 +485,14 @@ def archive_records(src, start, end, root, cache, records, deadline, coverage=No
                     for index in range(number + 1, min(total_pages, number + 3, 60) + 1):
                         upcoming = archive["url"] + "?page=" + str(index)
                         if upcoming not in pending:
-                            pending[upcoming] = pool.submit(download, upcoming, timeout=25)
+                            pending[upcoming] = pool.submit(coverage.read, upcoming, "архив", sections, timeout=25)
             fresh = [u for u in links if u not in seen_urls and not records.get(u, {}).get("published")]
             seen_urls.update(links)
             for offset in range(0, len(fresh), 4):
                 if monotonic() >= deadline:
+                    for u in fresh[offset:]:
+                        coverage.gaps[u] = "исчерпано время чтения архива"
+                    notes.append("не все статьи страницы прочитаны за отведённое время")
                     break
                 tasks = [(u, pool.submit(article,u)) for u in fresh[offset:offset+4]]
                 for u, task in tasks:
@@ -472,8 +502,10 @@ def archive_records(src, start, end, root, cache, records, deadline, coverage=No
                             records[u] = row
                         else:
                             undated += 1
-                    except Exception:
+                            coverage.gaps[u] = "в статье не подтверждены время публикации или заголовок"
+                    except Exception as exc:
                         failed += 1
+                        coverage.gaps[u] = clean(exc)
             dates = [records[u]["published"] for u in links if u in records and records[u]["published"]]
             if coverage is not None:
                 coverage.observe(dates)
@@ -482,6 +514,10 @@ def archive_records(src, start, end, root, cache, records, deadline, coverage=No
                 reached = True
                 if coverage is not None:
                     coverage.method = "архив"
+                    if archive or page != root:
+                        coverage.sections_at_start.update(sections)
+                    else:
+                        notes.append("охват разделов по ссылкам главной страницы не подтверждён")
                 break
             page = older
             number += 1
@@ -498,20 +534,34 @@ def archive_records(src, start, end, root, cache, records, deadline, coverage=No
 
 def bank_archive(src, start, end, coverage=None):
     from urllib.parse import urlencode
+    coverage = coverage or Coverage()
     archive = src["press_api"]
     fields = {"lang":"ru-RU", "partTitle":"Новости", "pageSize":30,
               "dateTimeFrom":start.astimezone(UTC).isoformat(), "dateTimeTo":end.astimezone(UTC).isoformat()}
     rows, notes, offset = [], [], 0
+    seen_pages = set()
     for _ in range(60):
-        raw, _base = download(archive["url"] + "?" + urlencode(dict(fields, pageOffset=offset)))
+        query = archive["url"] + "?" + urlencode(dict(fields, pageOffset=offset))
+        try:
+            raw, _base = coverage.read(query, "API за период", src.get("required_sections", []))
+        except Exception as exc:
+            if offset:
+                return rows, notes + ["выдача API прервана: " + clean(exc)]
+            raise
         data = json.loads(raw)["response"]
         entries = data["items"]
+        coverage.routes[-1]["entries"] = len(entries)
+        signature = tuple((entry.get("slug"), entry.get("publishedAt")) for entry in entries)
+        if signature in seen_pages:
+            return rows, notes + ["API повторил уже прочитанную страницу"]
+        seen_pages.add(signature)
         for entry in entries:
             if entry.get("hidden"):
                 continue
             published = timestamp(entry.get("publishedAt"))
             if not published:
                 notes.append("у части пресс-релизов не подтверждено время")
+                coverage.gaps[public_url(archive["articles"], entry.get("slug")) or query] = notes[-1]
                 continue
             if not start <= published < end:
                 continue
@@ -526,6 +576,8 @@ def bank_archive(src, start, end, coverage=None):
             if coverage is not None:
                 coverage.observe(r["published"] for r in rows)
                 coverage.method = "API за период"
+                coverage.api_total = data["total"]
+                coverage.sections_at_start.update(src.get("required_sections", []))
             return rows, notes
         if not entries:
             break
@@ -547,11 +599,11 @@ def yandex_archive(raw, base, records, coverage, start):
         records[url] = item(url, card["title"], "", published)
         dates.append(published)
     coverage.observe(dates)
-    if dates and len(dates) == len(news) and min(dates) <= start <= max(dates):
+    if dates and len(dates) == len(news) and dates[-1] <= start <= max(dates):
         coverage.method = "пресс-центр Яндекса"
 
 
-def rbc_archive(endpoint, start, end, records, coverage, deadline, patterns):
+def rbc_archive(endpoint, start, end, records, coverage, deadline, patterns, sections=()):
     cursor = int(end.timestamp())
     links, notes = {}, []
     for _ in range(60):
@@ -559,7 +611,7 @@ def rbc_archive(endpoint, start, end, records, coverage, deadline, patterns):
             break
         try:
             page_url = f"{endpoint}/lastDate/{cursor}/limit/50"
-            raw, base = download_feed_page(page_url, deadline)
+            raw, base = coverage.read(page_url, "архив ленты РБК", sections, deadline=deadline)
             entries = json.loads(raw)["items"]
             times = [int(entry["publish_date_t"]) for entry in entries]
             if not times or min(times) >= cursor:
@@ -577,6 +629,7 @@ def rbc_archive(endpoint, start, end, records, coverage, deadline, patterns):
                 links[urlunsplit(parts._replace(query=query))] = tag.get_text(" ", strip=True)
             if min(times) < start.timestamp():
                 coverage.method = "архив ленты РБК"
+                coverage.sections_at_start.update(sections)
                 break
             # Overlap one second so stories with the same timestamp are read together.
             next_cursor = min(times) + 1
@@ -595,9 +648,10 @@ def rbc_archive(endpoint, start, end, records, coverage, deadline, patterns):
         for i in range(0, len(urls), 6):
             if monotonic() >= deadline:
                 notes.append(f"РБК: не прочитано статей {len(urls) - i} по лимиту времени")
+                coverage.gaps.update(dict.fromkeys(urls[i:], "исчерпано время чтения РБК"))
                 break
             jobs = [pool.submit(article, url) for url in urls[i:i+6]]
-            for job in jobs:
+            for url, job in zip(urls[i:i+6], jobs):
                 try:
                     row = job.result()
                     if row["title"] and row["published"]:
@@ -605,8 +659,10 @@ def rbc_archive(endpoint, start, end, records, coverage, deadline, patterns):
                         records[row["source_url"]] = row
                     else:
                         failures["без даты или заголовка"] += 1
+                        coverage.gaps[url] = "без даты или заголовка"
                 except Exception as exc:
                     failures[clean(exc)[:100]] += 1
+                    coverage.gaps[url] = clean(exc)
     for reason, count in failures.most_common():
         notes.append(f"РБК: {reason} ({count})")
     return notes
@@ -617,10 +673,13 @@ def web_source(src, start, end, patterns, coverage=None):
     records, notes, cache = {}, [], {}
     deadline = monotonic() + (360 if src.get("archive", {}).get("numbered") else 210)
     root = src["url"]
+    required = src.get("required_sections", ["Новости"])
     if src.get("yandex_news"):
         try:
-            cache[root] = download(root)
+            cache[root] = coverage.read(root, "пресс-центр Яндекса", required)
             yandex_archive(*cache[root], records, coverage, start)
+            if coverage.method:
+                coverage.sections_at_start.update(required)
         except (OSError, KeyError, TypeError, ValueError) as exc:
             notes.append("пресс-центр Яндекса: " + clean(exc)[:100])
     if src.get("press_api"):
@@ -632,7 +691,7 @@ def web_source(src, start, end, patterns, coverage=None):
     if not feeds:
         try:
             if root not in cache:
-                cache[root] = download(root)
+                cache[root] = coverage.read(root, "поиск ленты")
             raw, base = cache[root]
             soup = BeautifulSoup(raw, "html.parser")
             feeds = [public_url(base, t["href"]) for t in soup.select('link[rel~="alternate"][href]')
@@ -643,20 +702,28 @@ def web_source(src, start, end, patterns, coverage=None):
     short_feeds = []
     for url in dict.fromkeys(filter(None, feeds)):
         feed_url = url
+        sections = src.get("feed_sections", {}).get(url, [] if "required_sections" in src else required)
         pages = set()
         feed_dates = []
         while url and url not in pages and len(pages) < 32 and monotonic() < deadline:
             pages.add(url)
             try:
-                raw, base = download_feed_page(url, deadline)
+                raw, base = coverage.read(url, "RSS/Atom", sections, deadline=deadline)
                 batch = feed(raw, base)
-                records.update((e["source_url"],e) for e in batch)
+                coverage.routes[-1]["entries"] = len(batch)
+                for row in batch:
+                    previous = records.get(row["source_url"])
+                    if not previous or (not previous["published"] and row["published"]):
+                        records[row["source_url"]] = row
+                    elif not previous["summary"]:
+                        previous["summary"] = row["summary"]
                 page_dates = [e["published"] for e in batch if e["published"]]
                 feed_dates.extend(page_dates)
                 coverage.observe(page_dates)
                 # A pinned old entry at the top of an otherwise short feed does not
                 # prove that pagination has crossed the beginning of the window.
                 if page_dates and page_dates[-1] <= start:
+                    coverage.routes[-1]["at_start"] = start <= max(feed_dates)
                     break
                 xml = ET.fromstring(raw.lstrip())
                 container = xml.find("channel")
@@ -665,27 +732,28 @@ def web_source(src, start, end, patterns, coverage=None):
                               and t.get("rel") == "next"), None)
                 url = public_url(base,older) if older else None
             except Exception as exc:
+                coverage.routes[-1]["error"] = clean(exc)
                 notes.append("RSS: " + clean(exc)[:70])
                 break
         feed_coverage.append(bool(feed_dates and feed_dates[-1] <= start <= max(feed_dates)))
+        if feed_coverage[-1]:
+            coverage.sections_at_start.update(sections)
         if feed_dates and not feed_coverage[-1]:
             reason = "лента устарела" if max(feed_dates) < start else "лента короче окна"
             short_feeds.append(f"{reason} ({feed_url})")
-    if feed_coverage and all(feed_coverage):
+    if any(feed_coverage):
         coverage.method = "RSS/Atom"
-    if src.get("feed_scope"):
-        notes.append(src["feed_scope"])
-    if not coverage.method and src.get("rbc_archive"):
-        notes.extend(rbc_archive(src["rbc_archive"], start, end, records, coverage, deadline, patterns))
-    if not coverage.method or any(not e["published"] for e in records.values()):
+    if not set(required).issubset(coverage.sections_at_start) and src.get("rbc_archive"):
+        notes.extend(rbc_archive(src["rbc_archive"], start, end, records, coverage, deadline, patterns, required))
+    if not set(required).issubset(coverage.sections_at_start) or any(not e["published"] for e in records.values()):
         pages, gaps = archive_records(src, start, end, root, cache, records, deadline, coverage)
         if gaps:
             budget = 120 if src.get("sitemaps") else 30
-            news_sitemaps(root, start, end, records, monotonic() + budget, src.get("sitemaps", []))
+            news_sitemaps(root, start, end, records, monotonic() + budget, src.get("sitemaps", []), coverage)
         notes.extend(gaps)
         if gaps:
             notes.insert(0, f"архив: просмотрено страниц {pages}")
-    if not coverage.method:
+    if not set(required).issubset(coverage.sections_at_start):
         notes.extend(short_feeds)
     entries = list(records.values())
     if not entries and notes:
@@ -696,7 +764,7 @@ def web_source(src, start, end, patterns, coverage=None):
 
     # Some Atom feeds have only an updated timestamp. Verify the publication date on the article itself.
     missing = [e for e in entries if not e["published"]]
-    for e in missing[:12]:
+    for e in missing:
         if monotonic() > deadline:
             break
         try:
@@ -708,10 +776,12 @@ def web_source(src, start, end, patterns, coverage=None):
             pass
     dated = [e for e in entries if e["published"]]
     if not dated:
+        coverage.gaps.update({r["source_url"]: "нет подтверждённого времени" for r in entries})
         raise ValueError("; ".join(["нет подтверждённых дат публикации", *notes]))
     coverage.observe(e["published"] for e in dated)
     if len(dated) < len(entries):
         notes.append(f"без даты пропущено {len(entries)-len(dated)}")
+        coverage.gaps.update({r["source_url"]: "нет подтверждённого времени" for r in entries if not r["published"]})
     if not coverage.method and min(e["published"] for e in dated) > start:
         notes.append("доступная выдача начинается позже начала окна")
     dated_archive = coverage.method == "архив" and src.get("archive", {}).get("cards") in ("rb", "frank")
@@ -732,6 +802,7 @@ def web_source(src, start, end, patterns, coverage=None):
                 notes.append("страница статьи недоступна")
             if not e["summary"]:
                 notes.append("часть публикаций без доступного описания")
+                coverage.gaps[e["source_url"]] = "нет доступного описания"
     return in_window, notes
 
 
@@ -739,9 +810,15 @@ def telegram_source(src, start, end, coverage=None):
     coverage = coverage or Coverage()
     url, handle = src["url"], src["url"].rstrip("/").split("/")[-1]
     entries, visited, notes = [], set(), []
-    for _ in range(16):
+    ordinary_before = set()
+    sections = src.get("required_sections", ["Посты канала"])
+    deadline = monotonic() + 210
+    for _ in range(64):
+        if monotonic() >= deadline:
+            notes.append("исчерпано время чтения истории канала")
+            break
         try:
-            raw, base = download(url)
+            raw, base = coverage.read(url, "Telegram", sections, deadline=deadline)
         except Exception as exc:
             if not visited:
                 raise
@@ -749,6 +826,7 @@ def telegram_source(src, start, end, coverage=None):
             break
         soup = BeautifulSoup(raw, "html.parser")
         messages = soup.select(".tgme_widget_message[data-post]")
+        coverage.routes[-1]["entries"] = len(messages)
         if not messages:
             if not visited:
                 raise ValueError("публичная история канала недоступна")
@@ -763,11 +841,18 @@ def telegram_source(src, start, end, coverage=None):
             published = timestamp(dt.get("datetime")) if dt else None
             if not published:
                 notes.append("пост без подтверждённого времени")
+                coverage.gaps["https://t.me/" + post] = notes[-1]
                 continue
             dates.append(published)
+            if published <= start and not (msg.select_one('[class*="pinned"]') or
+                                           msg.find_parent(class_=re.compile("pinned")) or
+                                           any("pinned" in cl for cl in msg.get("class", []))):
+                ordinary_before.add(post)
             if start <= published < end:
                 body = msg.select_one(".tgme_widget_message_text")
                 if body is None:
+                    notes.append("пост без доступного текста для отбора")
+                    coverage.gaps["https://t.me/" + post] = notes[-1]
                     continue
                 for br in body.find_all("br"):
                     br.replace_with("\n")
@@ -787,12 +872,14 @@ def telegram_source(src, start, end, coverage=None):
             notes.append("даты постов следующей страницы не подтверждены")
             break
         coverage.observe(dates)
-        if min(dates) <= start:
+        if len(ordinary_before) >= 2:
             coverage.method = "история канала"
+            coverage.routes[-1]["at_start"] = True
+            coverage.sections_at_start.update(sections)
             break
         older = soup.select_one("a.tme_messages_more[data-before]")
         if not older:
-            notes.append("история канала заканчивается позже начала окна")
+            notes.append("последовательность обычных постов до начала окна не подтверждена")
             break
         before = older["data-before"]
         if not before.isdigit() or before in visited:
@@ -801,7 +888,7 @@ def telegram_source(src, start, end, coverage=None):
         visited.add(before)
         url = src["url"] + "?before=" + before
     else:
-        notes.append("история длиннее 16 страниц, часть окна не проверена")
+        notes.append("история длиннее 64 страниц, часть окна не проверена")
     return entries, notes
 
 
@@ -812,6 +899,9 @@ def scan(src, start, end, patterns):
     try:
         entries, notes = (telegram_source(src, start, end, coverage) if src["group"] == "tg"
                           else web_source(src, start, end, patterns, coverage))
+        missing_sections = set(src.get("required_sections", [])) - coverage.sections_at_start
+        if missing_sections:
+            notes.append("не подтверждены разделы за всё окно: " + ", ".join(sorted(missing_sections)))
         chosen = []
         for e in entries:
             categories, names = classify(e["title"], e["summary"], patterns)
@@ -823,12 +913,15 @@ def scan(src, start, end, patterns):
             e["materials"] = list({(a["kind"], a["file_url"]): a for a in e["materials"]
                                    if not a["file_url"] or len(a["file_url"]) <= 2048}.values())[:4]
             chosen.append(e)
+        chosen = list({row["source_url"]: row for row in chosen}.values())
+        if coverage.gaps and not notes:
+            notes.append("ссылки на пропущенные публикации приведены в отчёте")
         return chosen, "частично" if notes or not coverage.method else "проверен", "; ".join(dict.fromkeys(notes)), coverage
     except Exception as exc:
         return [], "ошибка", clean(exc), coverage
 
 
-def collect(day, anchor, output, only):
+def collect(day, anchor, output, only, coverage_file=None):
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
     start, end = window(day, anchor)
     patterns = matchers(config)
@@ -841,12 +934,17 @@ def collect(day, anchor, output, only):
         for src, (items, status, detail, depth) in zip(sources, reports):
             coverage.append(dict(name=src["name"], url=src["url"], group=src["group"], status=status,
                                  candidates=len(items), reason=detail, boundary_method=depth.method or None,
+                                 required_sections=src.get("required_sections", []),
+                                 sections_at_start=sorted(depth.sections_at_start), routes=depth.routes,
+                                 publication_gaps=depth.gaps, api_total=depth.api_total,
                                  oldest_seen=depth.oldest.astimezone(MSK).isoformat() if depth.oldest else None))
             for obj in items:
                 all_items.setdefault(obj["source_url"], obj)
     totals = Counter(r["status"] for r in coverage)
+    reached = sum(bool(r["boundary_method"]) for r in coverage)
     report = [f"Окно МСК: {start:%d.%m.%Y %H:%M} — {end:%d.%m.%Y %H:%M} (правая граница исключена).",
               f"Кандидатов: {len(all_items)}. Источники: {dict(totals)}.",
+              f"Начало окна достигнуто у {reached} из {len(coverage)} площадок. Полностью проверено: {totals['проверен']}.",
               "", "| Источник | Результат | До начала окна | Самая ранняя дата, МСК | Кандидаты | Примечание |","|---|---|---|---|---:|---|"]
     for row in coverage:
         name = row["name"] + (" (Telegram)" if row["group"] == "tg" else "")
@@ -862,6 +960,10 @@ def collect(day, anchor, output, only):
             stream.write("\n".join(report) + "\n")
     output.write_text(json.dumps({"window_end":end.astimezone(UTC).isoformat(),"coverage":coverage,"items":list(all_items.values())},
                                 ensure_ascii=False),encoding="utf-8")
+    if coverage_file:
+        audit = {"window_start": start.isoformat(), "window_end": end.isoformat(),
+                 "candidates": len(all_items), "coverage": coverage}
+        coverage_file.write_text(json.dumps(audit, ensure_ascii=False, indent=2), encoding="utf-8")
     if totals["проверен"] + totals["частично"] == 0:
         raise RuntimeError("Все источники недоступны. Сбор не подтверждён.")
 
@@ -926,8 +1028,9 @@ if __name__ == "__main__":
     parser.add_argument("--anchor", type=datetime.fromisoformat)
     parser.add_argument("--file", type=Path, required=True)
     parser.add_argument("--source",action="append")
+    parser.add_argument("--coverage-file", type=Path)
     args = parser.parse_args()
     if args.action == "collect":
-        collect(args.date,args.anchor,args.file,args.source)
+        collect(args.date,args.anchor,args.file,args.source,args.coverage_file)
     else:
         store_file(args.file)

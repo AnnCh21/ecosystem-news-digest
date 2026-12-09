@@ -40,9 +40,16 @@ jobs:
         env:
           WINDOW_DATE: ${{ inputs.window_date }}
         run: |
-          args=(--anchor "$COLLECTION_ANCHOR" --file "$RUNNER_TEMP/candidates.json")
+          args=(--anchor "$COLLECTION_ANCHOR" --file "$RUNNER_TEMP/candidates.json" --coverage-file "$RUNNER_TEMP/coverage.json")
           if [[ -n "$WINDOW_DATE" ]]; then args+=(--date "$WINDOW_DATE"); fi
           python3 -B collector/collect.py collect "${args[@]}"
+      - name: Сохранить отчёт по площадкам и публичным лентам
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: source-coverage-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coverage.json
+          if-no-files-found: error
       - name: Сохранить кандидатов в D1
         env:
           REVIEW_DISPATCH_KEY: ${{ secrets.REVIEW_DISPATCH_KEY }}

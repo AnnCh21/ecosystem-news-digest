@@ -160,3 +160,50 @@ class ArchiveTests(unittest.TestCase):
         dates = c.frank_dates(c.BeautifulSoup(page, "html.parser"), self.root)
         self.assertEqual(dates[self.root + "news/a"], self.start + c.timedelta(minutes=10))
         self.assertEqual(dates[self.root + "news/b"].astimezone(c.MSK).hour, 10)
+
+    def test_thematic_feed_reaches_start_but_does_not_cover_general_news(self):
+        url = self.root + "tech-feed"
+        src = dict(name="Example", group="world", url=self.root, feeds=[url],
+                   required_sections=["Все новости"], feed_sections={url: ["Технологии"]})
+        entries = "".join(f"<item><title>Текст</title><description>Сообщение</description>"
+                          f"<link>{self.root}{hour}</link><pubDate>Tue, 08 Dec 2026 {hour}:00:00 +0300</pubDate></item>"
+                          for hour in (16, 13))
+        feed = f"<rss><channel>{entries}</channel></rss>".encode()
+        with patch.object(c, "download", return_value=(feed, url)), patch.object(
+            c, "archive_records", return_value=(0, ["архив недоступен"])
+        ) as archive, patch.object(c, "news_sitemaps"):
+            _, status, detail, audit = c.scan(src, self.start, self.end, self.patterns)
+        archive.assert_called_once()
+        self.assertEqual(status, "частично")
+        self.assertIn("Все новости", detail)
+        self.assertEqual(audit.sections_at_start, {"Технологии"})
+        self.assertEqual(audit.routes[0]["response_url"], url)
+        self.assertTrue(audit.routes[0]["at_start"])
+
+    def test_old_pinned_message_does_not_stop_telegram_pagination(self):
+        def message(number, dt, css=""):
+            return (f'<div class="tgme_widget_message {css}" data-post="example/{number}">'
+                    f'<a class="tgme_widget_message_date"><time datetime="{dt.isoformat()}"></time></a>'
+                    '<div class="tgme_widget_message_text">Пост канала</div></div>')
+        older = self.start - c.timedelta(days=1)
+        first = message(1, older, "pinned") + message(12, self.start+c.timedelta(hours=3))
+        first += '<a class="tme_messages_more" data-before="12"></a>'
+        second = message(9, older) + message(10, older) + message(11, self.start)
+        audit = c.Coverage()
+        with patch.object(c, "download", side_effect=[(first.encode(), self.root), (second.encode(), self.root)]):
+            rows, notes = c.telegram_source({"url":"https://t.me/s/example"}, self.start, self.end, audit)
+        self.assertFalse(notes)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(audit.routes[1]["url"], "https://t.me/s/example?before=12")
+        self.assertFalse(audit.routes[0].get("at_start"))
+        self.assertTrue(audit.routes[1]["at_start"])
+
+    def test_empty_bounded_api_records_interval(self):
+        src = {"name":"Банк", "url":self.root, "group":"ru", "required_sections":["Релизы"],
+               "press_api":{"url":self.root+"api", "articles":self.root}}
+        with patch.object(c, "download", return_value=(b'{"response":{"total":0,"items":[]}}',self.root)):
+            rows, status, _, audit = c.scan(src, self.start, self.end, self.patterns)
+        self.assertEqual((rows, status, audit.api_total), ([], "проверен", 0))
+        self.assertEqual(audit.sections_at_start, {"Релизы"})
+        self.assertIn("dateTimeFrom=", audit.routes[0]["url"])
+        self.assertIn("dateTimeTo=", audit.routes[0]["url"])
