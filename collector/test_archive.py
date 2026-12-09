@@ -16,7 +16,7 @@ class ArchiveTests(unittest.TestCase):
         urls = [root+"news/"+str(n)+"-article-slug" for n in range(3)]
         feed = f"<rss><channel><item><title>News</title><link>{urls[0]}</link><pubDate>Wed, 09 Dec 2026 12:00:00 +0300</pubDate></item></channel></rss>"
         pages = {root+"rss": feed, root: '<a href="/archive/">Архив новостей</a>',
-                 root+"archive/": f'<a href="{urls[1]}">Другой материал из архива</a><a rel="next" href="?page=2">Next</a>',
+                 root+"archive/": f'<a href="{urls[1]}">Другой материал из архива</a><a href="?page=2">2</a>',
                  root+"archive/?page=2": f'<a href="{urls[2]}">Вчерашний материал из архива</a>'}
         def article(url):
             dt = self.start if url == urls[2] else self.start + c.timedelta(hours=1)

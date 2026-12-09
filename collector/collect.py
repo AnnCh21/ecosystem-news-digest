@@ -318,7 +318,7 @@ def archive_records(src, start, end, root, cache, records, deadline):
     failed = undated = pages = 0
     reached = False
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for number in range(1, 61):
+        while pages < 60:
             if not page or page in seen_pages or monotonic() >= deadline:
                 break
             seen_pages.add(page)
@@ -336,8 +336,9 @@ def archive_records(src, start, end, root, cache, records, deadline):
             if notes:
                 break
             soup = BeautifulSoup(raw, "html.parser")
+            number = pages + 1
             landing, older = archive_navigation(soup, base, number)
-            if number == 1 and landing and not archive and not older:
+            if page == root and landing and not archive and not older:
                 page = landing
                 continue
             pages += 1
@@ -469,6 +470,8 @@ def web_source(src, start, end, patterns):
     if not entries and notes:
         raise ValueError("; ".join(notes))
 
+    # Give newly discovered sitemap links time for article metadata even after a slow archive.
+    deadline = max(deadline, monotonic() + 30)
 
     # Some Atom feeds have only an updated timestamp. Verify the publication date on the article itself.
     missing = [e for e in entries if not e["published"]]
