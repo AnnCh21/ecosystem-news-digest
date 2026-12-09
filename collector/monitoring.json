@@ -345,6 +345,7 @@
       "name": "RB.ru",
       "group": "ru",
       "url": "https://rb.ru/",
+      "sitemaps": ["https://rb.ru/sitemap-news.xml"],
       "archive": {
         "url": "https://rb.ru/stream/",
         "links": "a.materials-item__title[href], a.materials-main__title[href]",

@@ -1,5 +1,8 @@
 """Collect source-backed candidates for a closed Moscow-day window."""
 import argparse
+import gzip
+import io
+from http.client import IncompleteRead
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta, timezone
@@ -85,10 +88,13 @@ class PublicRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download(url):
-    req = Request(public_url(url, url), headers={"User-Agent": AGENT, "Accept": "*/*"})
-    with build_opener(PublicRedirect()).open(req, timeout=9) as response:
+def download(url, timeout=12):
+    req = Request(public_url(url, url), headers={"User-Agent": AGENT, "Accept": "*/*", "Accept-Encoding": "gzip"})
+    with build_opener(PublicRedirect()).open(req, timeout=timeout) as response:
         raw = response.read(MAX_BYTES + 1)
+        if len(raw) <= MAX_BYTES and (response.headers.get("Content-Encoding") == "gzip" or raw.startswith(b"\x1f\x8b")):
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+                raw = stream.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise ValueError("превышен лимит размера страницы")
         return raw, response.geturl()
@@ -274,16 +280,19 @@ def rb_card(tag, url):
     return item(url, tag.get_text(" ", strip=True), lead.get_text(" ", strip=True) if lead else "", published)
 
 
-def news_sitemaps(root, start, end, records, deadline):
+def news_sitemaps(root, start, end, records, deadline, configured=()):
     """Use publisher-declared news maps. Ordinary sitemap lastmod is not a publication time."""
-    try:
-        rules, base = download(urljoin(root, "/robots.txt"))
-    except Exception:
-        return
-    declared = [public_url(base, value.strip()) for value in
-                re.findall(r"(?im)^\s*sitemap:\s*([^#\r\n]+)", rules.decode("utf-8", "replace"))]
+    declared = list(configured)
+    if not declared:
+        try:
+            rules, base = download(urljoin(root, "/robots.txt"))
+        except Exception:
+            return
+        declared = [public_url(base, value.strip()) for value in
+                    re.findall(r"(?im)^\s*sitemap:\s*([^#\r\n]+)", rules.decode("utf-8", "replace"))]
     queue = sorted(set(filter(None, declared)), key=lambda url: "news" not in url.lower())
     seen = set()
+    candidates = {}
     ns = "{http://www.google.com/schemas/sitemap-news/0.9}"
     while queue and len(seen) < 6 and monotonic() < deadline:
         url = queue.pop(0)
@@ -291,7 +300,7 @@ def news_sitemaps(root, start, end, records, deadline):
             continue
         seen.add(url)
         try:
-            raw, base = download(url)
+            raw, base = download(url, timeout=20)
             tree = ET.fromstring(raw)
         except Exception:
             continue
@@ -300,15 +309,37 @@ def news_sitemaps(root, start, end, records, deadline):
             queue[:0] = [u for u in children if u and "news" in u.lower() and u not in seen]
             continue
         for entry in tree.findall("./{*}url"):
+            source = public_url(base, entry.findtext("{*}loc"))
+            if not source or not same_site(root, source):
+                continue
             news = entry.find(ns + "news")
             if news is None:
+                # A modification date can suggest an article to open, never date a news record.
+                modified = (entry.findtext("{*}lastmod") or "")[:10]
+                if (source not in records and "news" in (source + url).lower()
+                        and start.date().isoformat() <= modified <= end.date().isoformat()):
+                    candidates[source] = None
                 continue
-            source = public_url(base, entry.findtext("{*}loc"))
             published = timestamp(news.findtext(ns + "publication_date"))
             title = clean(news.findtext(ns + "title"))
             if source and same_site(root, source) and title and published and start <= published < end:
                 if source not in records or not records[source]["published"]:
                     records[source] = item(source, title, "", published)
+        if candidates:
+            break
+    links = list(candidates)[:100]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for i in range(0, len(links), 4):
+            if monotonic() >= deadline:
+                break
+            jobs = {u:pool.submit(article, u) for u in links[i:i+4]}
+            for source, job in jobs.items():
+                try:
+                    row = job.result()
+                    if row["published"] and start <= row["published"] < end and row["title"]:
+                        records[source] = row
+                except Exception:
+                    continue
 
 
 def archive_records(src, start, end, root, cache, records, deadline):
@@ -316,27 +347,39 @@ def archive_records(src, start, end, root, cache, records, deadline):
     page = archive.get("url", root)
     seen_pages, seen_urls, notes = set(), set(), []
     failed = undated = pages = 0
+    pending = {}
+    number, total_pages = 1, 0
     reached = False
     with ThreadPoolExecutor(max_workers=4) as pool:
-        while pages < 60:
+        while number <= 60:
             if not page or page in seen_pages or monotonic() >= deadline:
                 break
             seen_pages.add(page)
+            error = None
+            prefetch = pending.pop(page, None)
             for attempt in range(2):
                 try:
-                    raw, base = cache[page] if page in cache else download(page)
+                    if prefetch is not None and attempt == 0:
+                        raw, base = prefetch.result()
+                    else:
+                        raw, base = cache[page] if page in cache else download(page, timeout=25)
+                    error = None
                     break
-                except OSError as exc:
+                except (OSError, EOFError, IncompleteRead) as exc:
+                    error = exc
                     if attempt or monotonic() >= deadline or getattr(exc, "code", 0) in (401,403,404,429):
-                        notes.append("архив недоступен: " + clean(exc)[:65])
                         break
                 except ValueError as exc:
-                    notes.append("архив недоступен: " + clean(exc)[:65])
+                    error = exc
                     break
-            if notes:
+            if error is not None:
+                notes.append(f"страница архива {number}: {clean(error)[:60]}")
+                if archive.get("numbered") and number < total_pages and len(notes) < 4:
+                    number += 1
+                    page = archive["url"] + "?page=" + str(number)
+                    continue
                 break
             soup = BeautifulSoup(raw, "html.parser")
-            number = pages + 1
             landing, older = archive_navigation(soup, base, number)
             if page == root and landing and not archive and not older:
                 page = landing
@@ -357,7 +400,12 @@ def archive_records(src, start, end, root, cache, records, deadline):
             if archive.get("numbered") and (pager := soup.select_one("[data-num-pages]")):
                 total = pager.get("data-num-pages", "")
                 if total.isdigit() and number < int(total):
+                    total_pages = int(total)
                     older = archive["url"] + "?page=" + str(number + 1)
+                    for index in range(number + 1, min(total_pages, number + 3, 60) + 1):
+                        upcoming = archive["url"] + "?page=" + str(index)
+                        if upcoming not in pending:
+                            pending[upcoming] = pool.submit(download, upcoming, timeout=25)
             fresh = [u for u in links if u not in seen_urls and not records.get(u, {}).get("published")]
             seen_urls.update(links)
             for offset in range(0, len(fresh), 4):
@@ -378,6 +426,9 @@ def archive_records(src, start, end, root, cache, records, deadline):
                 reached = True
                 break
             page = older
+            number += 1
+        for task in pending.values():
+            task.cancel()
     if not reached:
         notes.append("глубина архива до начала окна не подтверждена")
     print(f"{src['name']}: архив, страниц {pages}, " +
@@ -422,7 +473,7 @@ def bank_archive(src, start, end):
 
 def web_source(src, start, end, patterns):
     records, notes, cache = {}, [], {}
-    deadline = monotonic() + 210
+    deadline = monotonic() + (360 if src.get("archive", {}).get("numbered") else 210)
     root = src["url"]
     if src.get("press_api"):
         try:
@@ -462,7 +513,8 @@ def web_source(src, start, end, patterns):
     if not dates or min(dates) > start or max(dates) < start or any(not e["published"] for e in records.values()):
         pages, gaps = archive_records(src, start, end, root, cache, records, deadline)
         if gaps:
-            news_sitemaps(root, start, end, records, min(deadline + 20, monotonic() + 20))
+            budget = 120 if src.get("sitemaps") else 30
+            news_sitemaps(root, start, end, records, monotonic() + budget, src.get("sitemaps", []))
         notes.extend(gaps)
         if gaps:
             notes.insert(0, f"архив: просмотрено страниц {pages}")
