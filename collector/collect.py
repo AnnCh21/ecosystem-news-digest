@@ -10,7 +10,8 @@ import json
 import os
 from pathlib import Path
 import re
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from time import monotonic
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 import xml.etree.ElementTree as ET
 
@@ -70,8 +71,10 @@ def public_url(base, href):
             return ""
         # Strip tracking without re-encoding unrelated (possibly signed) query parameters.
         query = "&".join(x for x in p.query.split("&") if x and not x.lower().startswith(("utm_", "fbclid=", "gclid=")))
-        return urlunsplit((p.scheme, p.netloc.lower(), p.path or "/", query, ""))[:4096]
-    except ValueError:
+        netloc = host.encode("idna").decode("ascii") + (":" + str(p.port) if p.port else "")
+        return urlunsplit((p.scheme, netloc, quote(p.path or "/", safe="/%:@!$&'()*+,;=-._~"),
+                           quote(query, safe="=&;%+/:?@!$'()*,~-._"), ""))
+    except (ValueError, UnicodeError):
         return ""
 
 
@@ -83,7 +86,7 @@ class PublicRedirect(HTTPRedirectHandler):
 
 
 def download(url):
-    req = Request(url, headers={"User-Agent": AGENT, "Accept": "*/*"})
+    req = Request(public_url(url, url), headers={"User-Agent": AGENT, "Accept": "*/*"})
     with build_opener(PublicRedirect()).open(req, timeout=9) as response:
         raw = response.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
@@ -233,6 +236,7 @@ def same_site(a, b):
 
 def web_source(src, start, end, patterns):
     entries, notes = [], []
+    deadline = monotonic() + 130
     for url in src.get("feeds", []):
         try:
             raw, base = download(url)
@@ -264,19 +268,25 @@ def web_source(src, start, end, patterns):
                     and len(urlsplit(href).path.strip("/")) >= 10 and href not in links):
                     links.append(href)
             failures = 0
+            checked = 0
             for href in links[:12]:
+                if monotonic() > deadline:
+                    break
+                checked += 1
                 try:
                     record = article(href)
                     if record["published"] and record["title"]:
                         entries.append(record)
                 except Exception:
                     failures += 1
-            notes.append(f"HTML: проверено {min(12,len(links))} ссылок из {len(links)}, ошибок {failures}")
+            notes.append(f"HTML: проверено {checked} ссылок из {len(links)}, ошибок {failures}")
             if not entries:
                 raise ValueError("не найдены статьи с датой публикации и часовым поясом")
     # Some Atom feeds have only an updated timestamp. Verify the publication date on the article itself.
     missing = [e for e in entries if not e["published"]]
     for e in missing[:12]:
+        if monotonic() > deadline:
+            break
         try:
             details = article(e["source_url"])
             e["published"] = details["published"]
@@ -295,6 +305,9 @@ def web_source(src, start, end, patterns):
         notes.append("самая свежая доступная публикация старше окна")
     in_window = [e for e in dated if start <= e["published"] < end]
     for e in in_window:
+        if monotonic() > deadline:
+            notes.append("исчерпано время на дополнительное чтение статей")
+            break
         if not e["summary"] or (not e["materials"] and classify(e["title"], e["summary"], patterns)[0]):
             try:
                 details = article(e["source_url"])
