@@ -137,23 +137,38 @@ def term_pattern(term):
 
 
 def matchers(config):
-    topics = [(name, re.compile("|".join(term_pattern(t) for t in terms if normalize(t))))
-              for name, terms in config["topics"].items() if terms]
+    topics = []
+    for name, terms in config["topics"].items():
+        simple, combinations = [], []
+        for term in terms:
+            groups = []
+            for clause in term.split("+"):
+                alternatives = re.split(r"\s+или\s+", clause.strip().strip("()"), flags=re.I)
+                groups.append("|".join(term_pattern(t) for t in alternatives if normalize(t)))
+            if all(groups):
+                if len(groups) == 1:
+                    simple.extend(groups)
+                else:
+                    combinations.append(tuple(re.compile(g) for g in groups))
+        topics.append((name, re.compile("|".join(simple)) if simple else None, combinations))
     companies = []
     for name in config["companies"]:
         aliases = re.split(r"[()/,]", name)
         patterns = [term_pattern(s) for s in aliases if len(normalize(s)) >= 2]
         if patterns:
             companies.append((name, re.compile("|".join(patterns))))
-    return topics, companies
+    events = [term_pattern(t) for t in config.get("events", []) if normalize(t)]
+    return topics, companies, re.compile("|".join([EVENT.pattern, *events]), re.I)
 
 
 def classify(title, body, patterns):
     text = normalize(title + " " + body)
-    if EXCLUDE.search(text) or not EVENT.search(text):
+    topics, companies, events = patterns
+    if EXCLUDE.search(text) or not events.search(text):
         return [], []
-    topics, companies = patterns
-    categories = [name for name, pattern in topics if pattern.search(text)]
+    categories = [name for name, simple, combinations in topics
+                  if (simple and simple.search(text)) or
+                  any(all(p.search(text) for p in group) for group in combinations)]
     if not categories:
         return [], []
     return categories, [name for name, pattern in companies if pattern.search(text)]
@@ -922,7 +937,9 @@ def scan(src, start, end, patterns):
 
 
 def collect(day, anchor, output, only, coverage_file=None):
-    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    from project_rules import ProjectRules
+    rules = ProjectRules()
+    config = rules.search_config(json.loads(CONFIG.read_text(encoding="utf-8")))
     start, end = window(day, anchor)
     patterns = matchers(config)
     sources = [s for s in config["sources"] if not only or s["name"] in only]
@@ -958,22 +975,22 @@ def collect(day, anchor, output, only, coverage_file=None):
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
             stream.write("\n".join(report) + "\n")
-    output.write_text(json.dumps({"window_end":end.astimezone(UTC).isoformat(),"coverage":coverage,"items":list(all_items.values())},
+    output.write_text(json.dumps({"rules_sha256":rules.version,"window_end":end.astimezone(UTC).isoformat(),"coverage":coverage,"items":list(all_items.values())},
                                 ensure_ascii=False),encoding="utf-8")
     if coverage_file:
-        audit = {"window_start": start.isoformat(), "window_end": end.isoformat(),
+        audit = {"rules_sha256": rules.version, "window_start": start.isoformat(), "window_end": end.isoformat(),
                  "candidates": len(all_items), "coverage": coverage}
         coverage_file.write_text(json.dumps(audit, ensure_ascii=False, indent=2), encoding="utf-8")
     if totals["проверен"] + totals["частично"] == 0:
         raise RuntimeError("Все источники недоступны. Сбор не подтверждён.")
 
 
-def store_file(path):
+def store_file(path, verify_urls=None):
     import http.client
     data = json.loads(path.read_text(encoding="utf-8"))
     token = os.environ["REVIEW_DISPATCH_KEY"]
     items = data["items"]
-    requested = set(os.getenv("VERIFY_URLS", "").split())
+    requested = set(os.getenv("VERIFY_URLS", "").split() if verify_urls is None else verify_urls)
     confirmed = set()
     # Isolate requested records so D1's counters identify the exact URL.
     regular = [row for row in items if row["source_url"] not in requested]
