@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import collect
 import edition
@@ -50,6 +50,15 @@ class RulesTests(unittest.TestCase):
             path = Path(directory)/"candidates.json"
             collect.collect(collect.date(2020,1,1),None,path,None)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["rules_sha256"], self.rules.version)
+
+    def test_empty_final_edition_skips_telegram_summary(self):
+        day = "2026-12-12"
+        with patch.object(edition, "worker", side_effect=[{}, {"posts": None}, {"rows": []}]) as worker:
+            edition.finalize(None, day)
+        self.assertEqual(worker.call_args_list, [
+            call("close", day=day), call("plan", day=day),
+            call("queue", queue="final", day=day, after=""),
+        ])
 
     def test_rating_routes_and_reference_weights(self):
         editor = edition.Editor(self.rules)

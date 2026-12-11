@@ -338,6 +338,9 @@ def finalize(editor, day):
         worker("summary", day=day)
         return
     rows = registry("final", day)
+    if not rows:
+        print(f"Выпуск за {day}: нет отобранных новостей для публикации.")
+        return
     for row in rows:
         row["source_text"] = evidence(row["source_url"])
         if not row["source_text"]:
@@ -345,9 +348,6 @@ def finalize(editor, day):
         row["materials"] = worker("materials", news_id=row["news_id"])["rows"]
         if not row["short_url"]:
             row["short_url"] = worker("short", news_id=row["news_id"], url=short_link(row["source_url"]))["url"]
-    if not rows:
-        worker("summary", day=day)
-        return
     plan = worker("plan", day=day, posts=prepare_publications(editor, rows))["posts"]
     for post in plan:
         worker("publish", day=day, **post)
