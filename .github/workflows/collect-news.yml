@@ -47,7 +47,16 @@ jobs:
           import sys
           sys.path.insert(0, 'collector')
           from edition import worker
-          result = worker("queue", queue="cards", day="2000-01-01", after="")
+          from urllib.error import HTTPError
+          try:
+              result = worker("queue", queue="cards", day="2000-01-01", after="")
+          except HTTPError as error:
+              body = error.read(4096).strip()
+              if error.code == 403 and body == b"Forbidden":
+                  sys.exit("Worker отклонил REVIEW_DISPATCH_KEY. Сверьте секреты Worker и GitHub.")
+              if error.code == 404:
+                  sys.exit("Рабочий Worker не обслуживает /edition. Разверните версию из репозитория.")
+              sys.exit(f"Чтение заблокировано до подтверждения D1. HTTP {error.code}, тип ответа {error.headers.get_content_type()}.")
           if not isinstance(result.get("rows"), list):
               sys.exit("Worker не подтвердил чтение очереди.")
           print("Worker подтвердил доступ к очереди D1.")

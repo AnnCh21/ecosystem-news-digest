@@ -14,13 +14,13 @@ from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
 
-from collect import MSK, WORKER, article, download, public_url, store_file
+from collect import AGENT, MSK, WORKER, article, download, public_url, store_file
 from project_rules import ProjectRules
 
 
 def post_json(url, token, data, timeout=120):
     req = Request(url, json.dumps(data, ensure_ascii=False).encode(), {
-        "Authorization": "Bearer " + token, "Content-Type": "application/json",
+        "Authorization": "Bearer " + token, "Content-Type": "application/json", "User-Agent": AGENT,
     })
     with urlopen(req, timeout=timeout) as response:
         return json.load(response)
