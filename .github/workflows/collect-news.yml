@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   check:
-    if: github.event_name == 'workflow_dispatch' && inputs.stage == 'check'
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name == 'workflow_dispatch' && inputs.stage == 'check'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -39,24 +39,18 @@ jobs:
           python3 -B -m unittest discover -s collector -p 'test*.py'
       - name: Проверить Worker с локальной базой и тестовым Telegram
         run: npx --yes --package=node@24.12.0 -- node --test telegram/test-edition.mjs
-      - name: Проверить наличие маршрута Worker без записи и отправки
+      - name: Проверить чтение очереди D1 через рабочий Worker
+        env:
+          REVIEW_DISPATCH_KEY: ${{ secrets.REVIEW_DISPATCH_KEY }}
         run: |
           python3 - <<'PY'
           import sys
           sys.path.insert(0, 'collector')
-          from collect import WORKER
-          from urllib.request import Request, urlopen
-          from urllib.error import HTTPError
-          url = WORKER.rsplit('/',1)[0]+'/edition'
-          try:
-              urlopen(Request(url,data=b'{}',headers={'Content-Type':'application/json'}),timeout=20)
-          except HTTPError as error:
-              if error.code == 403:
-                  print("Worker распознал защищённый маршрут.")
-              else:
-                  sys.exit(f"Маршрут /edition вернул HTTP {error.code}. Проверьте развёртывание Worker.")
-          else:
-              sys.exit("Worker не потребовал ключ доступа.")
+          from edition import worker
+          result = worker("queue", queue="cards", day="2000-01-01", after="")
+          if not isinstance(result.get("rows"), list):
+              sys.exit("Worker не подтвердил чтение очереди.")
+          print("Worker подтвердил доступ к очереди D1.")
           PY
   collect:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event.schedule != '48 14 * * *' && inputs.stage != 'final' && inputs.stage != 'check'
