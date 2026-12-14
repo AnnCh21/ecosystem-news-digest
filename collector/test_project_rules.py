@@ -30,7 +30,41 @@ class RulesTests(unittest.TestCase):
                 self.assertIn(self.rules.documents[self.rules.skills[stage]], req["instructions"])
                 for ref in self.rules.references[stage]:
                     self.assertIn(ref.name, req["instructions"])
-                self.assertEqual(json.loads(req["input"]), {"news_id":"123"})
+                self.assertEqual(req["text"]["format"]["type"], "json_object")
+                self.assertEqual(req["input"][0]["role"], "user")
+                instruction, payload = req["input"][0]["content"]
+                self.assertIn("JSON", instruction["text"])
+                self.assertEqual(json.loads(payload["text"]), {"news_id":"123"})
+
+    def test_web_search_omits_json_mode_and_reads_visited_sources(self):
+        url = "https://example.org/news"
+        reply = {"status": "completed", "output": [
+            {"type": "web_search_call", "status": "completed", "action": {"sources": [{"url": url}]}},
+            {"type": "message", "content": [{"type": "output_text", "text": '{"publications":[]}'}]},
+        ]}
+        with patch.dict(os.environ, NEWS_AI_CREDITS_ONLY="true", OPENAI_API_KEY="test", NEWS_AI_MODEL="test"), \
+                patch.object(edition, "post_json", return_value=reply) as api:
+            result = edition.Editor(self.rules).ask("news-search", "", {}, search=True)
+        request = api.call_args.args[2]
+        self.assertNotIn("text", request)
+        self.assertIn("JSON", request["input"][0]["content"][0]["text"])
+        self.assertEqual(request["tools"], [{"type": "web_search"}])
+        self.assertEqual(request["tool_choice"], "required")
+        self.assertIn("web_search_call.action.sources", request["include"])
+        self.assertEqual(result, {"publications": [], "visited": {url}})
+
+    def test_editorial_request_keeps_json_instruction_with_media(self):
+        image = {"type": "input_image", "image_url": "https://example.org/image.png"}
+        reply = {"status": "completed", "output": [{"content": [{"type": "output_text", "text": "{}"}]}]}
+        with patch.dict(os.environ, NEWS_AI_CREDITS_ONLY="true", OPENAI_API_KEY="test", NEWS_AI_MODEL="test"), \
+                patch.object(edition, "post_json", return_value=reply) as api:
+            edition.Editor(self.rules).ask("news-qualification", "", {"title":"Новость"}, media=[image])
+        request = api.call_args.args[2]
+        instruction, payload, attachment = request["input"][0]["content"]
+        self.assertIn("JSON", instruction["text"])
+        self.assertEqual(json.loads(payload["text"]), {"title":"Новость"})
+        self.assertEqual(attachment, image)
+        self.assertEqual(request["text"]["format"]["type"], "json_object")
 
     def test_no_credit_configuration_makes_no_model_requests(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(edition, "post_json") as api:

@@ -67,14 +67,18 @@ class Editor:
             "Сервис выполняет операции D1 и Telegram отдельно. Верни один JSON-объект.\n" + task)
         request = {
             "model": os.environ["NEWS_AI_MODEL"], "instructions": instructions,
-            "input": json.dumps(data, ensure_ascii=False), "store": False,
-            "text": {"format": {"type": "json_object"}},
+            "input": [{"role": "user", "content": [
+                {"type": "input_text", "text": "Верни один JSON-объект без Markdown и пояснений вне объекта."},
+                {"type": "input_text", "text": json.dumps(data, ensure_ascii=False)},
+                *media,
+            ]}],
+            "store": False,
         }
         if search:
             request.update(tools=[{"type": "web_search"}], tool_choice="required",
                            include=["web_search_call.action.sources"])
-        if media:
-            request["input"] = [{"role":"user","content":[{"type":"input_text","text":request["input"]}, *media]}]
+        else:
+            request["text"] = {"format": {"type": "json_object"}}
         try:
             response = post_json("https://api.openai.com/v1/responses", os.environ["OPENAI_API_KEY"], request)
         except HTTPError as exc:
