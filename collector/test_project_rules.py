@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 import json
 import os
 import sys
@@ -35,6 +37,41 @@ class RulesTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 edition.Editor(self.rules).ask("news-search","",{})
             api.assert_not_called()
+
+    def test_openai_http_error_logs_reason_and_preserves_search_fallback(self):
+        key = "fixture-private-key"
+        payload = {"error": {"code": "invalid_value", "param": "tools[0].type",
+                             "message": "Unsupported tool\n" + key, "type": "invalid_request_error"},
+                   "input": "private request data"}
+        failure = HTTPError("https://api.openai.com", 400, "Bad Request", {"x-request-id": "req-example"},
+                            BytesIO(json.dumps(payload).encode()))
+        output = StringIO()
+        with patch.dict(os.environ, NEWS_AI_CREDITS_ONLY="true", OPENAI_API_KEY=key, NEWS_AI_MODEL="test"), \
+                patch.object(edition, "post_json", side_effect=failure), redirect_stdout(output):
+            with self.assertRaises(edition.SearchExpansionError):
+                edition.Editor(self.rules).ask("news-search", "", {}, search=True)
+        record = json.loads(output.getvalue().removeprefix("OpenAI API: "))
+        self.assertEqual(record, {"stage":"news-search", "operation":"дополнительный веб-поиск перед квалификацией",
+                                  "status":400, "request_id":"req-example", "code":"invalid_value",
+                                  "type":"invalid_request_error", "param":"tools[0].type",
+                                  "message":"Unsupported tool [redacted]"})
+
+    def test_failed_response_and_non_json_error_preserve_fatal_result(self):
+        errors = [
+            ({"status":"failed", "error":{"code":"server_error", "message":"Temporary overload"}},
+             {"status":"failed", "code":"server_error", "message":"Temporary overload"}),
+            (HTTPError("https://api.openai.com", 502, "Bad Gateway", {}, BytesIO(b"<html>private</html>")),
+             {"status":502}),
+        ]
+        for response, expected in errors:
+            output = StringIO()
+            with self.subTest(expected=expected), redirect_stdout(output), \
+                    patch.dict(os.environ, NEWS_AI_CREDITS_ONLY="true", OPENAI_API_KEY="fixture", NEWS_AI_MODEL="test"), \
+                    patch.object(edition, "post_json", side_effect=[response]):
+                with self.assertRaises(SystemExit):
+                    edition.Editor(self.rules).ask("news-qualification", "", {}, operation="сверка с архивом")
+            record = json.loads(output.getvalue().removeprefix("OpenAI API: "))
+            self.assertEqual(record, dict(expected, stage="news-qualification", operation="сверка с архивом"))
 
     def run_review_stages(self, directory, stages):
         snapshot = Path(directory) / "candidates.json"

@@ -36,12 +36,29 @@ class SearchExpansionError(Exception):
     """The web search failed, but an ordinary editorial request can still be attempted."""
 
 
+def log_openai_error(stage, operation, payload, *, status, request_id=None):
+    error = payload.get("error") if isinstance(payload, dict) else None
+    record = {"stage": stage, "operation": operation, "status": status}
+    fields = {key: error.get(key) for key in ("code", "type", "param", "message")} if isinstance(error, dict) else {}
+    fields["request_id"] = request_id
+    for key, value in fields.items():
+        if isinstance(value, str) and value:
+            for name in ("OPENAI_API_KEY", "REVIEW_DISPATCH_KEY"):
+                secret = os.getenv(name)
+                if secret:
+                    value = value.replace(secret, "[redacted]")
+            value = re.sub(r"(?i)\b(?:sk-[\w*-]+|Bearer\s+[\w.*+/=-]+)", "[redacted]", value)
+            record[key] = " ".join(value.split())[:1000]
+    line = json.dumps(record, ensure_ascii=False).replace("##[", "\\u0023#[")
+    print("OpenAI API: " + line, flush=True)
+
+
 class Editor:
     def __init__(self, rules):
         self.rules = rules
 
-    def ask(self, stage, task, data, *, search=False, media=()):
-        operation = "дополнительный веб-поиск перед квалификацией" if search else stage
+    def ask(self, stage, task, data, *, search=False, media=(), operation=None):
+        operation = operation or ("дополнительный веб-поиск перед квалификацией" if search else stage)
         if (os.getenv("NEWS_AI_CREDITS_ONLY") != "true" or not os.getenv("OPENAI_API_KEY")
                 or not os.getenv("NEWS_AI_MODEL")):
             raise SystemExit(f"Для повтора этапа «{operation}» нужен доступ к API с нулевым дополнительным бюджетом.")
@@ -61,12 +78,19 @@ class Editor:
         try:
             response = post_json("https://api.openai.com/v1/responses", os.environ["OPENAI_API_KEY"], request)
         except HTTPError as exc:
+            try:
+                payload = json.loads(exc.read(65536))
+            except (ValueError, OSError, HTTPException, RecursionError):
+                payload = None
+            log_openai_error(stage, operation, payload, status=exc.code,
+                             request_id=exc.headers.get("x-request-id") if exc.headers else None)
             if search and exc.code in (400, 422):
                 raise SearchExpansionError(f"запрос веб-поиска отклонён (HTTP {exc.code})") from None
             raise SystemExit(f"Повторите этап «{operation}» после устранения ошибки OpenAI HTTP {exc.code}.") from None
         except (OSError, HTTPException):
             raise SystemExit(f"Этап «{operation}» ожидает повтора: нет связи с OpenAI.") from None
         if response.get("status") == "failed":
+            log_openai_error(stage, operation, response, status="failed")
             raise SystemExit(f"Этап «{operation}» ожидает повтора: OpenAI сообщил о сбое обработки запроса.")
         if response.get("status") != "completed":
             raise ValueError(f"Незавершённый ответ ИИ на этапе {stage}")
@@ -182,7 +206,8 @@ def review(editor, day):
         for start in range(0, len(source_data), 8):
             batch = source_data[start:start + 8]
             found = editor.ask("news-search", 'Для каждого ID верни {"rows":[{"news_id":"…","summary":"…"}]}. '
-                               "Проверь исходное описание и сохрани только подтверждённые сведения.", batch)
+                               "Проверь исходное описание и сохрани только подтверждённые сведения.", batch,
+                               operation="проверка описаний")
             summaries.update(index_rows(found["rows"], batch))
         facts = [dict(r, summary=summaries[r["news_id"]]["summary"]) for r in pending]
         decisions = {}
@@ -198,7 +223,7 @@ def review(editor, day):
                 "ID основного источника из окна для дубля. "
                 "Для отклонённой новости укажи её собственный ID.",
                 dict(requested=batch, window=[{k:r[k] for k in ("news_id","source_url","title","companies","summary")}
-                                               for r in facts]))
+                                               for r in facts]), operation="оценка релевантности и выбор источника")
             decisions.update(index_rows(selection["rows"], batch))
         for key, item in decisions.items():
             main = item["main_id"]
@@ -220,7 +245,7 @@ def review(editor, day):
                     'Сравни события и участников с переданной частью архива. Для каждого кандидата верни '
                     '{"rows":[{"news_id":"ID кандидата","archive_id":null}]}. '
                     'Для совпавшего события верни его архивный ID вместо null.',
-                    dict(candidates=batch,archive=history))
+                    dict(candidates=batch,archive=history), operation="сверка с архивом")
                 for key, match in index_rows(answer["rows"],batch).items():
                     archive_id = match["archive_id"]
                     if archive_id is not None:
@@ -237,7 +262,8 @@ def review(editor, day):
     if today.strftime("%H:%M") >= "17:48":
         return
     for row in registry("cards", today.date().isoformat()):
-        card = editor.ask("news-review-card", 'Верни {"headline":"заголовок карточки"} для переданной новости.', row)
+        card = editor.ask("news-review-card", 'Верни {"headline":"заголовок карточки"} для переданной новости.', row,
+                          operation="подготовка карточки эксперту")
         worker("card", day=today.date().isoformat(), news_id=row["news_id"], headline=card["headline"])
 
 
@@ -301,13 +327,14 @@ def prepare_publications(editor, rows):
                     'краткое описание в corrected_summary. Поля содержат простой текст. Уложи весь пост в 4096 знаков '
                     'Telegram, подпись к вложению в 1024. Подбери только материалы из переданной записи. '
                     'Расположи темы и посты в порядке отправки. Проверь факты по source_text.')
-            draft = editor.ask(stage, task, group)
+            draft = editor.ask(stage, task, group, operation="подготовка текста публикации")
             media, available = inspect_attachments(draft["posts"],group)
             checked = editor.ask(stage, task + ' Проведи финальную проверку по этапу 5. '
                                  'Сверь вложения по переданным файлам. Используй только проверенные вложения '
                                  'из available. Факты без подтверждения уточни по тексту источника или убери. '
                                  'Исправь ошибки. Если проверка невозможна, верни {"blocked":true}.',
-                                 dict(sources=group, draft=draft,available=sorted(available)),media=media)
+                                 dict(sources=group, draft=draft,available=sorted(available)), media=media,
+                                 operation="финальная проверка публикации")
             if checked.get("blocked"):
                 raise ValueError("Проверка фактов заблокировала публикацию")
             index_rows([s for p in checked["posts"] for section in p["sections"] for s in section["stories"]], group)
