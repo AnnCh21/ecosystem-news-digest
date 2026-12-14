@@ -185,6 +185,39 @@ def index_rows(result, rows):
     return by_id
 
 
+def review_batch(editor, stage, operation, task, rows, *, field=None, **context):
+    def request(group):
+        expected = [row["news_id"] for row in group]
+        prompt = (task + "\nВерни ровно одну строку для каждого из этих news_id: "
+                  + json.dumps(expected) + ". Скопируй ID без изменений.")
+        data = {field: group, **context} if field else group
+        answer = editor.ask(stage, prompt, data, operation=operation)
+        result = answer.get("rows") if isinstance(answer, dict) else None
+        received = [r.get("news_id") if isinstance(r, dict) else None for r in result] if isinstance(result, list) else []
+        if (len(received) == len(expected) and all(isinstance(key, str) for key in received)
+                and set(received) == set(expected)):
+            return {r["news_id"]: r for r in result}
+        # Model output is untrusted. Log only bounded identifiers, never article text.
+        ids = [key if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key)
+               else "<invalid>" for key in received[:40]]
+        print(f"{operation}: ожидались ID {expected}, получены {ids} (всего {len(received)}).", flush=True)
+        return None
+
+    for _ in range(2):
+        indexed = request(rows)
+        if indexed is not None:
+            return indexed
+    if len(rows) == 1:
+        raise ValueError(f"{operation}: повторно получен неверный ID для {rows[0]['news_id']}")
+    indexed = {}
+    for row in rows:
+        single = request([row])
+        if single is None:
+            raise ValueError(f"{operation}: поштучная проверка ID {row['news_id']} не прошла")
+        indexed.update(single)
+    return indexed
+
+
 def review_date(day):
     start = date.fromisoformat(day)
     params = urlencode({"date1": start.strftime("%Y%m%d"), "date2": (start + timedelta(days=31)).strftime("%Y%m%d"), "cc": "ru"})
@@ -197,7 +230,15 @@ def review_date(day):
 def review(editor, day):
     pending = registry("pending", day)
     archive = registry("archive", day) if pending else []
+    print(f"Квалификация за {day}: кандидатов в очереди {len(pending)}, в архиве {len(archive)}.", flush=True)
     if pending:
+        # Short, disjoint request IDs avoid transcription errors on D1's 32-digit hashes.
+        database_ids = {}
+        for prefix, group in (("n", pending), ("a", archive)):
+            for number, row in enumerate(group, 1):
+                key = f"{prefix}{number}"
+                database_ids[key] = row["news_id"]
+                group[number - 1] = dict(row, news_id=key)
         by_id = {r["news_id"]: r for r in pending}
         source_data = []
         for row in pending:
@@ -209,10 +250,10 @@ def review(editor, day):
         summaries = {}
         for start in range(0, len(source_data), 8):
             batch = source_data[start:start + 8]
-            found = editor.ask("news-search", 'Для каждого ID верни {"rows":[{"news_id":"…","summary":"…"}]}. '
-                               "Проверь исходное описание и сохрани только подтверждённые сведения.", batch,
-                               operation="проверка описаний")
-            summaries.update(index_rows(found["rows"], batch))
+            summaries.update(review_batch(editor, "news-search", "проверка описаний",
+                'Для каждого ID верни {"rows":[{"news_id":"…","summary":"…"}]}. '
+                "Проверь исходное описание и сохрани только подтверждённые сведения.", batch))
+            print(f"Проверены описания: {len(summaries)} из {len(pending)}.", flush=True)
         facts = [dict(r, summary=summaries[r["news_id"]]["summary"]) for r in pending]
         decisions = {}
         next_date = review_date(day)
@@ -220,15 +261,15 @@ def review(editor, day):
         for start in range(0, len(facts), 12):
             batch = facts[start:start + 12]
             # Use all candidates for this window to allow selection of a better later source.
-            selection = editor.ask("news-qualification",
+            decisions.update(review_batch(editor, "news-qualification", "оценка релевантности и выбор источника",
                 'Верни {"rows":[{"news_id":"…","country":"…","companies":"…","category":"…",'
                 '"event_type":"…","source_type":"…","relevant":true,"reason":"…","main_id":"…"}]}. '
                 "Ответь только для запрошенных ID. main_id — свой ID для основного источника, "
                 "ID основного источника из окна для дубля. "
                 "Для отклонённой новости укажи её собственный ID.",
-                dict(requested=batch, window=[{k:r[k] for k in ("news_id","source_url","title","companies","summary")}
-                                               for r in facts]), operation="оценка релевантности и выбор источника")
-            decisions.update(index_rows(selection["rows"], batch))
+                batch, field="requested", window=[{k:r[k] for k in ("news_id","source_url","title","companies","summary")}
+                                                  for r in facts]))
+            print(f"Проверена релевантность: {len(decisions)} из {len(facts)}.", flush=True)
         for key, item in decisions.items():
             main = item["main_id"]
             if type(item["relevant"]) is not bool or main not in by_id:
@@ -245,12 +286,12 @@ def review(editor, day):
             remaining = [r for r in primary if r["news_id"] not in previous]
             for i in range(0,len(remaining),12):
                 batch = remaining[i:i+12]
-                answer = editor.ask("news-qualification",
+                matches = review_batch(editor, "news-qualification", "сверка с архивом",
                     'Сравни события и участников с переданной частью архива. Для каждого кандидата верни '
                     '{"rows":[{"news_id":"ID кандидата","archive_id":null}]}. '
                     'Для совпавшего события верни его архивный ID вместо null.',
-                    dict(candidates=batch,archive=history), operation="сверка с архивом")
-                for key, match in index_rows(answer["rows"],batch).items():
+                    batch, field="candidates", archive=history)
+                for key, match in matches.items():
                     archive_id = match["archive_id"]
                     if archive_id is not None:
                         if archive_id not in history_ids:
@@ -261,14 +302,17 @@ def review(editor, day):
                 item["main_id"] = previous[item["main_id"]]
         # Save canonical records first so interrupted retries can use them as archive references.
         for key, item in sorted(decisions.items(), key=lambda pair: pair[1]["main_id"] != pair[0]):
-            worker("decision", day=day, row=dict(item, review_date=next_date, summary=summaries[key]["summary"]))
+            worker("decision", day=day, row=dict(item, news_id=database_ids[key], main_id=database_ids[item["main_id"]],
+                                                 review_date=next_date, summary=summaries[key]["summary"]))
     today = datetime.now(MSK)
     if today.strftime("%H:%M") >= "17:48":
+        print("Время экспертного отбора истекло.", flush=True)
         return
     for row in registry("cards", today.date().isoformat()):
         card = editor.ask("news-review-card", 'Верни {"headline":"заголовок карточки"} для переданной новости.', row,
                           operation="подготовка карточки эксперту")
         worker("card", day=today.date().isoformat(), news_id=row["news_id"], headline=card["headline"])
+        print(f"Отправлена карточка {row['news_id']}.", flush=True)
 
 
 def short_link(url):
@@ -415,11 +459,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=["review", "expand", "qualify", "final"])
     parser.add_argument("--file", type=Path)
-    parser.add_argument("--anchor", type=datetime.fromisoformat, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--anchor", type=datetime.fromisoformat)
+    source.add_argument("--pending-date", type=date.fromisoformat)
     args = parser.parse_args()
     rules = ProjectRules()
-    day = args.anchor.astimezone(MSK).date().isoformat()
-    if args.stage != "final":
+    if args.pending_date and (args.stage != "qualify" or args.file):
+        parser.error("--pending-date используется только для qualify без снимка сбора")
+    day = (args.pending_date or args.anchor.astimezone(MSK).date()).isoformat()
+    if args.stage != "final" and not args.pending_date:
+        if not args.file:
+            parser.error("для этого режима нужен --file")
         snapshot = json.loads(args.file.read_text(encoding="utf-8"))
         if snapshot["rules_sha256"] != rules.version:
             raise ValueError("Версия правил изменилась после сбора")

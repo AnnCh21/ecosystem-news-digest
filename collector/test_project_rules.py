@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 
 import collect
@@ -18,6 +18,49 @@ class RulesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.rules = ProjectRules()
+
+    def test_review_batch_retries_then_checks_each_candidate_with_same_context(self):
+        rows = [{"news_id": "n1"}, {"news_id": "n2"}]
+        for answers, sizes in [
+            ([{"rows": rows[::-1]}], [2]),
+            ([{"rows": [rows[0]]}, {"rows": rows}], [2, 2]),
+            ([{"rows": [rows[0], rows[0]]}, {"rows": [{"news_id": "unknown"}]},
+              {"rows": rows[:1]}, {"rows": rows[1:]}], [2, 2, 1, 1]),
+        ]:
+            editor = Mock()
+            editor.ask.side_effect = answers
+            result = edition.review_batch(editor, "news-qualification", "сверка", "Проверь.", rows,
+                                          field="requested", window=rows)
+            self.assertEqual(result, {row["news_id"]: row for row in rows})
+            payloads = [c.args[2] for c in editor.ask.call_args_list]
+            self.assertEqual([len(p["requested"]) for p in payloads], sizes)
+            self.assertTrue(all(p["window"] == rows for p in payloads))
+
+    def test_review_batch_blocks_permanently_invalid_response(self):
+        editor = Mock()
+        editor.ask.return_value = {"rows": [{"news_id": "n9"}]}
+        with self.assertRaisesRegex(ValueError, "n1"):
+            edition.review_batch(editor, "news-search", "описания", "", [{"news_id":"n1"}, {"news_id":"n2"}])
+        self.assertEqual(editor.ask.call_count, 3)
+
+    def test_resume_qualification_resolves_model_ids_before_d1_writes(self):
+        rows = [dict(news_id="original-" + str(i), source_url="url", title="T", companies="C") for i in range(2)]
+        def answers(stage, prompt, data, **kwargs):
+            if isinstance(data, list):
+                return {"rows": [dict(news_id=r["news_id"], summary=r["news_id"]) for r in data]}
+            if "requested" in data:
+                return {"rows": [dict(news_id=r["news_id"], main_id="n2", relevant=True) for r in data["requested"]]}
+            return {"rows": [dict(news_id="n2", archive_id=data["archive"][0]["news_id"])]}
+        with patch.object(sys, "argv", ["edition", "qualify", "--pending-date", "2026-12-14"]), \
+                patch.object(edition.Editor, "ask", side_effect=answers), \
+                patch.object(edition, "registry", side_effect=[rows, [{"news_id":"archive-id"}], []]) as registry, \
+                patch.object(edition, "evidence", return_value="text"), \
+                patch.object(edition, "review_date", return_value="2026-12-14"), patch.object(edition, "worker") as worker:
+            edition.main()
+        self.assertEqual(registry.call_args_list[0], call("pending", "2026-12-14"))
+        written = [c.kwargs["row"] for c in worker.call_args_list]
+        self.assertEqual([(r["news_id"], r["main_id"], r["summary"]) for r in written],
+                         [("original-0", "archive-id", "n1"), ("original-1", "archive-id", "n2")])
 
     def test_each_model_request_gets_current_prompt_skill_and_linked_references(self):
         reply = {"status":"completed","output":[{"content":[{"type":"output_text","text":"{}"}]}]}
