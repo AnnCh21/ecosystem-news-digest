@@ -100,13 +100,20 @@ jobs:
           REVIEW_DISPATCH_KEY: ${{ secrets.REVIEW_DISPATCH_KEY }}
           VERIFY_URLS: ${{ inputs.verify_urls }}
         run: python3 -B collector/collect.py store --file "$RUNNER_TEMP/candidates.json"
-      - name: Применить правила проекта и подготовить карточки
+      - name: Расширить веб-поиск
         env:
           REVIEW_DISPATCH_KEY: ${{ secrets.REVIEW_DISPATCH_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NEWS_AI_CREDITS_ONLY: ${{ vars.NEWS_AI_CREDITS_ONLY }}
           NEWS_AI_MODEL: ${{ vars.NEWS_AI_MODEL }}
-        run: python3 -B collector/edition.py review --anchor "$COLLECTION_ANCHOR" --file "$RUNNER_TEMP/candidates.json"
+        run: python3 -B collector/edition.py expand --anchor "$COLLECTION_ANCHOR" --file "$RUNNER_TEMP/candidates.json"
+      - name: Квалифицировать кандидатов из D1 и подготовить карточки
+        env:
+          REVIEW_DISPATCH_KEY: ${{ secrets.REVIEW_DISPATCH_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          NEWS_AI_CREDITS_ONLY: ${{ vars.NEWS_AI_CREDITS_ONLY }}
+          NEWS_AI_MODEL: ${{ vars.NEWS_AI_MODEL }}
+        run: python3 -B collector/edition.py qualify --anchor "$COLLECTION_ANCHOR" --file "$RUNNER_TEMP/candidates.json"
 
   final:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event.schedule == '48 14 * * *' || inputs.stage == 'final')

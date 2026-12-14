@@ -1,9 +1,11 @@
 import json
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import call, patch
+from urllib.error import HTTPError
 
 import collect
 import edition
@@ -33,6 +35,41 @@ class RulesTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 edition.Editor(self.rules).ask("news-search","",{})
             api.assert_not_called()
+
+    def run_review_stages(self, directory, stages):
+        snapshot = Path(directory) / "candidates.json"
+        snapshot.write_text(json.dumps(dict(window_end="2026-12-12T11:50:00+00:00", items=[],
+                                            rules_sha256=self.rules.version)), encoding="utf-8")
+        for stage in stages:
+            args = ["edition", stage, "--anchor", "2026-12-12T12:00:00+00:00", "--file", str(snapshot)]
+            with patch.object(sys, "argv", args):
+                edition.main()
+
+    def test_search_request_failure_still_reads_d1_for_qualification(self):
+        for stages in (["expand", "qualify"], ["review"]):
+            for failure in (HTTPError("https://api.openai.com", 400, "Bad request", {}, None),
+                            {"status":"completed","output":[]},
+                            {"status":"incomplete"}):
+                with self.subTest(stages=stages, failure=failure), TemporaryDirectory() as directory:
+                    summary = Path(directory) / "summary"
+                    with patch.dict(os.environ, NEWS_AI_CREDITS_ONLY="true", OPENAI_API_KEY="test",
+                                    NEWS_AI_MODEL="test", GITHUB_STEP_SUMMARY=str(summary)), \
+                            patch.object(edition, "post_json", side_effect=[failure]), \
+                            patch.object(edition, "worker", return_value={"rows":[]}) as worker:
+                        self.run_review_stages(directory, stages)
+                    self.assertIn(call("queue", queue="pending", day="2026-12-12", after=""), worker.call_args_list)
+                    self.assertIn("Дополнительный веб-поиск за 2026-12-12 не завершён",
+                                  summary.read_text(encoding="utf-8"))
+
+    def test_openai_outage_stops_before_qualification(self):
+        for failure in (HTTPError("https://api.openai.com", 429, "Rate limit", {}, None),
+                        HTTPError("https://api.openai.com", 503, "Unavailable", {}, None), TimeoutError()):
+            with self.subTest(failure=failure), TemporaryDirectory() as directory, \
+                    patch.dict(os.environ, NEWS_AI_CREDITS_ONLY="true", OPENAI_API_KEY="test", NEWS_AI_MODEL="test"), \
+                    patch.object(edition, "post_json", side_effect=failure), patch.object(edition, "worker") as worker:
+                with self.assertRaisesRegex(SystemExit, "OpenAI"):
+                    self.run_review_stages(directory, ["review"])
+                worker.assert_not_called()
 
     def test_search_uses_knowledge_catalogues_and_preserves_archive_routes(self):
         cfg = self.rules.search_config(json.loads(collect.CONFIG.read_text(encoding="utf-8")))
