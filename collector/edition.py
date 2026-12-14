@@ -243,7 +243,12 @@ def send_review_card(day, key, headline):
                     print(f"Повтор отправки или установки кнопок для {key} через {delay} с.", flush=True)
                     time.sleep(delay)
                     continue
-            print(f"Карточка {key}: Worker HTTP {exc.code}.", flush=True)
+            # Worker field errors are fixed strings; never echo arbitrary HTTP bodies.
+            reason = next((text for text in ("Заполните ссылку, заголовок, краткое описание, компании и направления.",
+                "Слишком длинное поле карточки.", "Проверьте поля карточки в реестре.", "Неверное время или заголовок карточки.",
+                "Не удалось завершить этап.", "Есть незавершённая отправка", "Telegram не подтвердил результат",
+                "Telegram отклонил отправку", "В реестре несколько новостей с этим URL.") if body.startswith(text)), "")
+            print(f"Карточка {key}: Worker HTTP {exc.code}. {reason}", flush=True)
             raise
 
 
@@ -330,11 +335,22 @@ def review(editor, day):
         return
     cards = registry("cards", today.date().isoformat())
     print(f"В очереди отправки {len(cards)} карточек.", flush=True)
+    failed = []
     for row in cards:
+        if datetime.now(MSK).strftime("%H:%M") >= "17:48":
+            raise ValueError("Время экспертного отбора истекло до завершения очереди")
         card = editor.ask("news-review-card", 'Верни {"headline":"заголовок карточки"} для переданной новости.', row,
                           operation="подготовка карточки эксперту")
-        send_review_card(today.date().isoformat(), row["news_id"], card["headline"])
+        try:
+            send_review_card(today.date().isoformat(), row["news_id"], card["headline"])
+        except HTTPError as exc:
+            if exc.code not in (400, 409, 502):
+                raise
+            failed.append(row["news_id"])
+            continue
         print(f"Отправлена карточка {row['news_id']}.", flush=True)
+    if failed:
+        raise ValueError("Требуют сверки карточки: " + ", ".join(failed))
 
 
 def short_link(url):
