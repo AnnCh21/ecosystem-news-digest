@@ -986,10 +986,13 @@ def collect(day, anchor, output, only, coverage_file=None):
 
 
 def store_file(path, verify_urls=None):
-    import http.client
     data = json.loads(path.read_text(encoding="utf-8"))
+    return store_items(data["window_end"], data["items"], verify_urls)
+
+
+def store_items(window_end, items, verify_urls=None):
+    import http.client
     token = os.environ["REVIEW_DISPATCH_KEY"]
-    items = data["items"]
     requested = set(os.getenv("VERIFY_URLS", "").split() if verify_urls is None else verify_urls)
     confirmed = set()
     # Isolate requested records so D1's counters identify the exact URL.
@@ -999,7 +1002,7 @@ def store_file(path, verify_urls=None):
     counts = Counter()
     # An empty valid window still verifies Worker authentication and D1 connectivity.
     for group in groups or [[]]:
-        chunk = {"window_end":data["window_end"], "items":group}
+        chunk = {"window_end":window_end, "items":group}
         for attempt in range(3):
             conn = http.client.HTTPSConnection(urlsplit(WORKER).hostname, timeout=60)
             try:

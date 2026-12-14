@@ -405,7 +405,7 @@ async function edition(request, env) {
       final: finalEligible,
     };
     if (!Object.hasOwn(conditions, input.queue)) return reply("Неизвестная очередь.", 400);
-    const fields = input.queue === "archive" ? "n.news_id,n.title,n.companies,n.summary" : "n.*";
+    const fields = input.queue === "archive" ? "n.news_id,n.source_url,n.title,n.companies,n.summary" : "n.*";
     const {results} = await db.prepare("SELECT " + fields + " FROM news n LEFT JOIN delivery_log l USING(news_id) WHERE "
       + conditions[input.queue] + " AND n.news_id>? ORDER BY n.news_id LIMIT 100").bind(day, input.after || "").all();
     return Response.json({rows: results});

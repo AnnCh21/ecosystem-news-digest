@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
 
-from collect import AGENT, MSK, WORKER, article, download, public_url, store_file
+from collect import AGENT, MSK, WORKER, article, download, public_url, store_file, store_items
 from project_rules import ProjectRules
 
 
@@ -219,6 +219,102 @@ def review_batch(editor, stage, operation, task, rows, *, field=None, **context)
     return indexed
 
 
+def group_events(editor, mentions):
+    """Assign one main source to each event before any D1 decision is saved."""
+    expected = {row["news_id"] for row in mentions}
+    if len(mentions) < 2:
+        return {key: (key, "Единственный источник") for key in expected}
+    task = (
+        'Сгруппируй все публикации выпуска по фактическому событию согласно шагу 2. '
+        'Сверь участников и их роли, действие, объект, место, стадию и отличительные детали по описаниям. '
+        'Учитывай пересказы, псевдонимы и частный случай общего объявления. '
+        'Отделяй самостоятельные события и подтверждённые новые этапы. '
+        'Верни {"singles":["ID самостоятельной публикации"],"groups":'
+        '[{"main":"ID лучшего источника","others":["ID другого упоминания"],'
+        '"reason":"Общий факт и почему выбран этот источник"}]}. Каждый переданный ID используй ровно один раз. '
+        'Если в группе есть подтверждённый первоисточник (is_original=true), выбери его. При нескольких '
+        'первоисточниках примени правила приоритета. При полном равенстве выбери первый в списке.'
+    )
+    originals = {r["news_id"] for r in mentions if r.get("is_original")}
+    for _ in range(2):
+        result = editor.ask("news-qualification", task, {"mentions": mentions}, operation="группировка событий выпуска")
+        if not isinstance(result, dict):
+            continue
+        singles, groups = result.get("singles"), result.get("groups")
+        if not isinstance(singles, list) or not isinstance(groups, list):
+            continue
+        assignments = [(key, key, "Единственный источник") for key in singles]
+        for group in groups:
+            if not isinstance(group, dict):
+                break
+            main, others, reason = group.get("main"), group.get("others"), group.get("reason")
+            if (not isinstance(others, list) or not others or not isinstance(reason, str)
+                    or not reason.strip() or len(reason) > 4000):
+                break
+            assignments.extend((key, main, reason) for key in [main, *others])
+        else:
+            if len(assignments) == len(expected) and all(isinstance(key, str) for key, _, _ in assignments):
+                indexed = {key: (main, reason) for key, main, reason in assignments}
+                if indexed.keys() == expected and all(indexed[key][0] in originals for key in originals):
+                    return indexed
+    raise ValueError("Группировка событий: не подтверждено распределение всех ID по непересекающимся группам")
+
+
+def find_originals(editor, events, end):
+    """Look beyond collected URLs and check the actual publisher page against the event."""
+    found, reasons = {}, {}
+    start = end - timedelta(days=1)
+    for offset in range(0, len(events), 6):
+        batch = events[offset:offset + 6]
+        try:
+            response = editor.ask("news-qualification",
+                'Найди первоисточник каждого события, включая одиночные пересказы. Открой публикации, '
+                'проследи ссылки и атрибуцию до оригинала. Если ссылки нет, ищи на официальных площадках '
+                'участника по спикеру, цитате или названию события. Учитывай собственные интервью и исследования. '
+                'Верни {"rows":[{"news_id":"ID события","url":"прямая ссылка или null"}]}. '
+                'Для каждого события посети конкретную страницу. При отсутствии подтверждения укажи null.',
+                {"events": batch}, search=True, operation="поиск первоисточников")
+            results = index_rows(response["rows"], batch)
+            visited = {public_url(u, u) for u in response["visited"]}
+        except (SearchExpansionError, KeyError, TypeError, ValueError):
+            reasons.update({r["news_id"]: "Поиск первоисточника не завершён" for r in batch})
+            continue
+        for event in batch:
+            key = event["news_id"]
+            raw_url = results[key].get("url")
+            url = public_url(raw_url, raw_url) if isinstance(raw_url, str) else ""
+            reasons[key] = "Поиск не подтвердил доступный первоисточник"
+            if not url or url not in visited:
+                continue
+            try:
+                page = article(url)
+                published = page.pop("published")
+                if (not published or not start <= published < end or not 0 < len(page["title"]) <= 1500
+                        or not page["summary"]):
+                    reasons[key] = "Не подтверждены текст первоисточника или время публикации в окне"
+                    continue
+                checked = editor.ask("news-qualification",
+                    'Сверь событие с найденной страницей по издателю, атрибуции, участникам, действию и стадии. '
+                    'Подтверди, только если это самостоятельная публикация участника, автора документа, '
+                    'исследования или собственного интервью именно об этом событии. Для подтверждения нужны '
+                    'сведения самой страницы. Верни {"confirmed":true,"summary":"проверенное описание на русском",'
+                    '"source_type":"тип первоисточника","reason":"автор и общий факт"}. При несовпадении '
+                    'или недостатке данных верни {"confirmed":false}.',
+                    {"event": event, "page": page, "source_text": evidence(page["source_url"])},
+                    operation="проверка найденного первоисточника")
+            except (OSError, HTTPException, ValueError):
+                reasons[key] = "Не удалось прочитать или проверить первоисточник"
+                continue
+            if (not isinstance(checked, dict) or checked.get("confirmed") is not True or
+                    not all(isinstance(checked.get(f), str) and 0 < len(checked[f].strip()) <= 4000
+                            for f in ("summary", "source_type", "reason"))):
+                continue
+            page.update(published_at=published.isoformat(), summary=checked["summary"], materials=page["materials"][:4],
+                        companies=event["companies"][:1500], category=event["category"][:1500])
+            found[key] = (page, checked["source_type"], checked["reason"])
+    return found, reasons
+
+
 def review_date(day):
     start = date.fromisoformat(day)
     params = urlencode({"date1": start.strftime("%Y%m%d"), "date2": (start + timedelta(days=31)).strftime("%Y%m%d"), "cc": "ru"})
@@ -264,7 +360,6 @@ def review(editor, day):
                 key = f"{prefix}{number}"
                 database_ids[key] = row["news_id"]
                 group[number - 1] = dict(row, news_id=key)
-        by_id = {r["news_id"]: r for r in pending}
         source_data = []
         for row in pending:
             try:
@@ -277,33 +372,53 @@ def review(editor, day):
             batch = source_data[start:start + 8]
             summaries.update(review_batch(editor, "news-search", "проверка описаний",
                 'Для каждого ID верни {"rows":[{"news_id":"…","summary":"…"}]}. '
-                "Проверь исходное описание и сохрани только подтверждённые сведения.", batch))
+                "Проверь исходное описание и сохрани только подтверждённые сведения. Укажи конкретное действие "
+                "и его стадию, участников, объект, место и отличительные детали события, когда они известны.", batch))
             print(f"Проверены описания: {len(summaries)} из {len(pending)}.", flush=True)
-        facts = [dict(r, summary=summaries[r["news_id"]]["summary"]) for r in pending]
+        facts = [dict(r, summary=summaries[r["news_id"]]["summary"], source_excerpt=r["source_text"][:3500])
+                 for r in source_data]
         decisions = {}
         next_date = review_date(day)
-        # Compare every new group to previously selected main mentions, including this run.
         for start in range(0, len(facts), 12):
             batch = facts[start:start + 12]
-            # Use all candidates for this window to allow selection of a better later source.
-            decisions.update(review_batch(editor, "news-qualification", "оценка релевантности и выбор источника",
+            decisions.update(review_batch(editor, "news-qualification", "оценка релевантности",
                 'Верни {"rows":[{"news_id":"…","country":"…","companies":"…","category":"…",'
-                '"event_type":"…","source_type":"…","relevant":true,"reason":"…","main_id":"…"}]}. '
-                "Ответь только для запрошенных ID. main_id — свой ID для основного источника, "
-                "ID основного источника из окна для дубля. "
-                "Для отклонённой новости укажи её собственный ID.",
-                batch, field="requested", window=[{k:r[k] for k in ("news_id","source_url","title","companies","summary")}
-                                                  for r in facts]))
+                '"event_type":"…","source_type":"…","is_original":false,"relevant":true,"reason":"…"}]}. '
+                "is_original=true только для проверенной собственной публикации о событии. Рубрика "
+                "«Пресс-релизы» на стороннем сайте и ссылка СМИ на пресс-службу указывают на пересказ. "
+                "Выполни шаг 1. Оцени соответствие каждого кандидата тематическим и содержательным критериям. "
+                "Релевантные пересказы передай на группировку, где будут определены повторы.",
+                batch, field="requested"))
             print(f"Проверена релевантность: {len(decisions)} из {len(facts)}.", flush=True)
-        for key, item in decisions.items():
-            main = item["main_id"]
-            if type(item["relevant"]) is not bool or main not in by_id:
+        mentions = []
+        for row in facts:
+            key = row["news_id"]
+            item = decisions[key]
+            if type(item["relevant"]) is not bool or type(item.get("is_original")) is not bool:
                 raise ValueError("Недействительное решение квалификации")
-            if main in decisions and item["relevant"] and (
-                    decisions[main]["main_id"] != main or not decisions[main]["relevant"]):
-                raise ValueError("Противоречивый выбор основного источника")
-        primary = [r for r in facts if decisions[r["news_id"]]["relevant"]
-                   and decisions[r["news_id"]]["main_id"] == r["news_id"]]
+            item["main_id"] = key
+            if item["relevant"]:
+                mentions.append({**{k: row.get(k) for k in ("news_id", "source_url", "published_at", "title", "summary")},
+                                 "companies": item["companies"], "source_type": item["source_type"],
+                                 "category": item["category"], "is_original": item["is_original"] and
+                                 bool(row["source_excerpt"].strip())})
+        assignments = group_events(editor, mentions)
+        primary = []
+        alternatives = {}
+        for row in mentions:
+            key = row["news_id"]
+            main, reason = assignments[key]
+            if row["is_original"] and reason == "Единственный источник":
+                reason = "Первичная публикация автора сообщения"
+            decisions[key].update(main_id=main, reason=reason)
+            if key == main:
+                primary.append(row)
+            else:
+                alternatives.setdefault(main, []).append(row)
+        for row in primary:
+            row["other_titles"] = [r["title"] for r in alternatives.get(row["news_id"], [])]
+        print(f"Релевантных публикаций: {len(mentions)}, событий: {len(primary)}, "
+              f"повторов внутри выпуска: {len(mentions) - len(primary)}.", flush=True)
         previous = {}
         for offset in range(0,len(archive),50):
             history = archive[offset:offset+50]
@@ -312,7 +427,8 @@ def review(editor, day):
             for i in range(0,len(remaining),12):
                 batch = remaining[i:i+12]
                 matches = review_batch(editor, "news-qualification", "сверка с архивом",
-                    'Сравни события и участников с переданной частью архива. Для каждого кандидата верни '
+                    'Примени те же критерии тождества события к архиву. Учитывай другие заголовки группы. '
+                    'Новый подтверждённый этап оставляй отдельным. Для каждого кандидата верни '
                     '{"rows":[{"news_id":"ID кандидата","archive_id":null}]}. '
                     'Для совпавшего события верни его архивный ID вместо null.',
                     batch, field="candidates", archive=history)
@@ -322,9 +438,46 @@ def review(editor, day):
                         if archive_id not in history_ids:
                             raise ValueError("Неизвестный ID из архива")
                         previous[key] = archive_id
+        events = [dict(r, other_urls=[a["source_url"] for a in alternatives.get(r["news_id"], [])])
+                  for r in primary if r["news_id"] not in previous and not r["is_original"]]
+        end = datetime.fromisoformat(day + "T14:50:00").replace(tzinfo=MSK)
+        found, reasons = find_originals(editor, events, end)
+        promoted = {}
+        if found:
+            pages = {page["source_url"]: page for page, _, _ in found.values()}
+            store_items(end.isoformat(), list(pages.values()), verify_urls=())
+            pending_ids = {r["source_url"]: r["news_id"] for r in registry("pending", day)}
+            archived_ids = {r.get("source_url"): r["news_id"] for r in archive}
+            local_ids = {v: k for k, v in database_ids.items()}
+            for key, (page, source_type, reason) in found.items():
+                url = page["source_url"]
+                if url in archived_ids:
+                    previous[key] = archived_ids[url]
+                    continue
+                if url not in pending_ids:
+                    reasons[key] = "Первоисточник уже зарегистрирован вне текущей очереди"
+                    continue
+                db_id = pending_ids[url]
+                target = local_ids.get(db_id)
+                if target in assignments and assignments[target][0] != key:
+                    reasons[key] = "Публикация отнесена к другому событию выпуска"
+                    continue
+                if target is None:
+                    target = f"p{len(local_ids) + 1}"
+                    database_ids[target] = db_id
+                    local_ids[db_id] = target
+                decisions[target] = dict(decisions[key], main_id=target, source_type=source_type,
+                                         is_original=True, reason=reason)
+                summaries[target] = {"summary": page["summary"]}
+                promoted[key] = (target, reason)
         for item in decisions.values():
             if item["main_id"] in previous:
                 item["main_id"] = previous[item["main_id"]]
+                item["reason"] = "То же событие уже учтено в архиве"
+            elif item["main_id"] in promoted:
+                item["main_id"], item["reason"] = promoted[item["main_id"]]
+            elif item["main_id"] in reasons:
+                item["reason"] = (reasons[item["main_id"]] + ". " + item["reason"])[:4000]
         # Save canonical records first so interrupted retries can use them as archive references.
         for key, item in sorted(decisions.items(), key=lambda pair: pair[1]["main_id"] != pair[0]):
             worker("decision", day=day, row=dict(item, news_id=database_ids[key], main_id=database_ids[item["main_id"]],

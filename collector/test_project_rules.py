@@ -65,7 +65,12 @@ class RulesTests(unittest.TestCase):
             if isinstance(data, list):
                 return {"rows": [dict(news_id=r["news_id"], summary=r["news_id"]) for r in data]}
             if "requested" in data:
-                return {"rows": [dict(news_id=r["news_id"], main_id="n2", relevant=True) for r in data["requested"]]}
+                return {"rows": [dict(news_id=r["news_id"], companies="C", source_type="СМИ", relevant=True,
+                                      category="банк", is_original=False)
+                                 for r in data["requested"]]}
+            if "mentions" in data:
+                return {"singles": [], "groups": [{"main": "n2", "others": ["n1"], "reason": "Первоисточник"}]}
+            self.assertEqual(data["candidates"][0]["other_titles"], ["T"])
             return {"rows": [dict(news_id="n2", archive_id=data["archive"][0]["news_id"])]}
         with patch.object(sys, "argv", ["edition", "qualify", "--pending-date", "2026-12-14"]), \
                 patch.object(edition.Editor, "ask", side_effect=answers), \
