@@ -8,6 +8,7 @@ from http.client import HTTPException
 import json
 import os
 import re
+import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
@@ -227,6 +228,25 @@ def review_date(day):
     return (start + timedelta(days=flags.index("0"))).isoformat()
 
 
+def send_review_card(day, key, headline):
+    for attempt in range(3):
+        try:
+            worker("card", day=day, news_id=key, headline=headline)
+            return
+        except HTTPError as exc:
+            body = exc.read(2048).decode("utf-8", errors="replace")
+            flood = re.fullmatch(r"Telegram отклонил отправку: sendMessage: Too Many Requests: retry after (\d+)", body, re.I)
+            saved = body.startswith(f"Карточка {key} записана в журнал.")
+            if exc.code == 502 and attempt < 2 and (flood or saved):
+                delay = int(flood[1]) + 1 if flood else 20
+                if delay <= 120:
+                    print(f"Повтор отправки или установки кнопок для {key} через {delay} с.", flush=True)
+                    time.sleep(delay)
+                    continue
+            print(f"Карточка {key}: Worker HTTP {exc.code}.", flush=True)
+            raise
+
+
 def review(editor, day):
     pending = registry("pending", day)
     archive = registry("archive", day) if pending else []
@@ -308,10 +328,12 @@ def review(editor, day):
     if today.strftime("%H:%M") >= "17:48":
         print("Время экспертного отбора истекло.", flush=True)
         return
-    for row in registry("cards", today.date().isoformat()):
+    cards = registry("cards", today.date().isoformat())
+    print(f"В очереди отправки {len(cards)} карточек.", flush=True)
+    for row in cards:
         card = editor.ask("news-review-card", 'Верни {"headline":"заголовок карточки"} для переданной новости.', row,
                           operation="подготовка карточки эксперту")
-        worker("card", day=today.date().isoformat(), news_id=row["news_id"], headline=card["headline"])
+        send_review_card(today.date().isoformat(), row["news_id"], card["headline"])
         print(f"Отправлена карточка {row['news_id']}.", flush=True)
 
 

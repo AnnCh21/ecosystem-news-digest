@@ -43,6 +43,22 @@ class RulesTests(unittest.TestCase):
             edition.review_batch(editor, "news-search", "описания", "", [{"news_id":"n1"}, {"news_id":"n2"}])
         self.assertEqual(editor.ask.call_count, 3)
 
+    def test_card_retries_only_after_explicit_rejection_or_saved_message(self):
+        for body, delay in [("Telegram отклонил отправку: sendMessage: Too Many Requests: retry after 9", 10),
+                            ("Карточка n1 записана в журнал. Проверьте сообщение 10 и повторите запуск для установки кнопок.", 20),
+                            ("Telegram не подтвердил результат для n1.", None)]:
+            failure = HTTPError("https://example.org", 502, "", {}, BytesIO(body.encode()))
+            with patch.object(edition, "worker", side_effect=[failure, {}]) as worker, patch.object(edition.time, "sleep") as sleep:
+                if delay is None:
+                    with self.assertRaises(HTTPError):
+                        edition.send_review_card("2026-12-14", "n1", "Тема")
+                    worker.assert_called_once()
+                    sleep.assert_not_called()
+                else:
+                    edition.send_review_card("2026-12-14", "n1", "Тема")
+                    self.assertEqual(worker.call_args_list, [call("card", day="2026-12-14", news_id="n1", headline="Тема")] * 2)
+                    sleep.assert_called_once_with(delay)
+
     def test_resume_qualification_resolves_model_ids_before_d1_writes(self):
         rows = [dict(news_id="original-" + str(i), source_url="url", title="T", companies="C") for i in range(2)]
         def answers(stage, prompt, data, **kwargs):
