@@ -1014,22 +1014,6 @@
       ]
     },
     {
-      "name": "Хабр",
-      "group": "ru",
-      "url": "https://habr.com/ru/feed/",
-      "feeds": [
-        "https://habr.com/ru/rss/news/"
-      ],
-      "required_sections": [
-        "Новости"
-      ],
-      "feed_sections": {
-        "https://habr.com/ru/rss/news/": [
-          "Новости"
-        ]
-      }
-    },
-    {
       "name": "TechRadar",
       "group": "world",
       "url": "https://www.techradar.com/",
