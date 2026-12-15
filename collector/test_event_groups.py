@@ -99,7 +99,7 @@ class EventGroupTests(unittest.TestCase):
     def test_single_reprint_unverified_original_remains_a_fallback(self):
         url = "https://example.org/release"
         event = dict(news_id="n1", title="Планы банка", source_url="https://example.com/news")
-        end = edition.datetime.fromisoformat("2026-12-14T14:50:00+03:00")
+        end = edition.datetime.fromisoformat("2026-12-14T12:42:00+03:00")
         for visited, published, checked, reads in [
                 (set(), end, {}, 0), ({url}, None, {}, 1), ({url}, end, {}, 1),
                 ({url}, end - edition.timedelta(hours=1), {"confirmed": False}, 1)]:

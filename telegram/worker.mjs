@@ -1,5 +1,7 @@
 const chatId = "-1005741455682";
 const botUsername = "EcosystemNews_gpb_bot";
+const reviewCutoff = "16:30";
+const publicationTime = "16:39";
 const webhookUpdates = ["callback_query", "chat_member"];
 const probeText = "Проверка подключения канала отбора к Cloudflare.";
 const panelText = "Эксперт канала\n\nЧтобы оценивать новости, нажмите «Принять роль эксперта». Когда закончите, нажмите «Освободить роль». Одновременно роль может занимать один участник.";
@@ -195,9 +197,9 @@ async function record(env, q, receivedAt) {
   } else if (labels.has(action)) {
     statement = db.prepare(`UPDATE news SET rating = ?
       WHERE news_id = (SELECT news_id FROM delivery_log WHERE review_message_id = ?)
-        AND review_date = date(?, '+3 hours') AND time(?, '+3 hours') < '17:48:00'
+        AND review_date = date(?, '+3 hours') AND time(?, '+3 hours') < ?
         AND EXISTS (SELECT 1 FROM experts WHERE chat_id = ? AND user_id = ?) AND ` + unseen)
-      .bind(labels.get(action), q.message.message_id, receivedAt, receivedAt, chatId, user, q.id);
+      .bind(labels.get(action), q.message.message_id, receivedAt, receivedAt, reviewCutoff + ":00", chatId, user, q.id);
   } else {
     return "Неизвестная кнопка.";
   }
@@ -253,9 +255,9 @@ async function collectNews(request, env) {
   if (request.headers.get("Authorization") !== "Bearer " + env.REVIEW_DISPATCH_KEY) return reply("Forbidden", 403);
   const data = await request.json().catch(() => null);
   const end = Date.parse(data?.window_end);
-  if (!Number.isFinite(end) || end > Date.now() || new Date(end).toISOString().slice(11) !== "11:50:00.000Z" ||
+  if (!Number.isFinite(end) || end > Date.now() || new Date(end).toISOString().slice(11) !== "09:42:00.000Z" ||
       !Array.isArray(data.items) || data.items.length > 6)
-    return reply("Нужно закрытое окно до 14:50 МСК и не более шести публикаций.", 400);
+    return reply("Нужно закрытое окно до 12:42 МСК и не более шести публикаций.", 400);
   const day = new Date(end).toISOString().slice(0, 10);
   const searchDate = day.slice(8) + "." + day.slice(5, 7) + "." + day.slice(2, 4);
   const statements = [], newsIndexes = new Set();
@@ -313,12 +315,12 @@ async function dispatchReview(request, env) {
   const matches = await db.prepare("SELECT news_id FROM news WHERE source_url = ? LIMIT 2").bind(source).all();
   if (matches.results.length > 1) return reply("В реестре несколько новостей с этим URL. Проверьте дубли.", 409);
   const newsId = matches.results[0]?.news_id ?? await collectedNewsId(source);
-  const previous = await db.prepare("SELECT review_message_id FROM delivery_log WHERE news_id = ?").bind(newsId).first();
-  if (previous?.review_message_id) return enableReviewButtons(env, newsId, previous.review_message_id);
-
   const stamp = new Date(Date.now() + 3 * 3600000).toISOString();
   const day = stamp.slice(0, 10);
-  if (stamp.slice(11, 16) >= "17:48") return reply("Сегодня отбор уже закрыт. Запустите в день отбора до 17:48 МСК.", 409);
+  if (stamp.slice(11, 16) >= reviewCutoff)
+    return reply(`Сегодня отбор уже закрыт. Запустите в день отбора до ${reviewCutoff} МСК.`, 409);
+  const previous = await db.prepare("SELECT review_message_id FROM delivery_log WHERE news_id = ?").bind(newsId).first();
+  if (previous?.review_message_id) return enableReviewButtons(env, newsId, previous.review_message_id);
   const me = await telegram(env, "getMe");
   const hook = await telegram(env, "getWebhookInfo");
   if (me.username?.toLowerCase() !== botUsername.toLowerCase() || hook.url !== new URL("/telegram", request.url).href)
@@ -394,7 +396,9 @@ async function edition(request, env) {
   const {action, day, news_id: id} = input;
   const now = new Date(Date.now() + 3 * 3600000).toISOString();
   const today = now.slice(0, 10);
-  const closed = day < today || (day === today && now.slice(11, 16) >= "17:48");
+  const localTime = now.slice(11, 16);
+  const closed = day < today || (day === today && localTime >= reviewCutoff);
+  const canPublish = day < today || (day === today && localTime >= publicationTime);
   if (!["materials", "short"].includes(action) && (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > today))
     return reply("Проверьте дату выпуска.", 400);
   if (action === "queue") {
@@ -405,6 +409,7 @@ async function edition(request, env) {
       final: finalEligible,
     };
     if (!Object.hasOwn(conditions, input.queue)) return reply("Неизвестная очередь.", 400);
+    if (input.queue === "final" && !closed) return reply("Отбор ещё открыт.", 409);
     const fields = input.queue === "archive" ? "n.news_id,n.source_url,n.title,n.companies,n.summary" : "n.*";
     const {results} = await db.prepare("SELECT " + fields + " FROM news n LEFT JOIN delivery_log l USING(news_id) WHERE "
       + conditions[input.queue] + " AND n.news_id>? ORDER BY n.news_id LIMIT 100").bind(day, input.after || "").all();
@@ -449,6 +454,9 @@ async function edition(request, env) {
     return Response.json({rows:results});
   }
   if (action === "short" && /^https:\/\/clck\.ru\/[A-Za-z0-9]+$/.test(input.url)) {
+    const row = await db.prepare("SELECT review_date FROM news WHERE news_id=?").bind(id).first();
+    if (!row?.review_date || row.review_date > today || (row.review_date === today && localTime < reviewCutoff))
+      return reply("Ссылка доступна после закрытия отбора.", 409);
     const [_, found] = await db.batch([
       db.prepare("UPDATE news SET short_url=? WHERE news_id=? AND rating IN ('Интересно','Очень интересно') AND coalesce(short_url,'')=''").bind(input.url,id),
       db.prepare("SELECT short_url FROM news WHERE news_id=?").bind(id)]);
@@ -466,8 +474,8 @@ async function edition(request, env) {
     const row = await db.prepare("SELECT posts FROM edition_plans WHERE day=?").bind(day).first();
     return Response.json({posts:row ? JSON.parse(row.posts) : null});
   }
-  if (action === "publish" && closed) return publishEdition(env, input);
-  if (action === "summary" && closed) {
+  if (action === "publish" && canPublish) return publishEdition(env, input);
+  if (action === "summary" && canPublish) {
     const stats = await db.prepare("SELECT count(*) news, count(DISTINCT l.final_message_id) posts, "
       + "count(*)-count(l.final_message_id) remaining FROM news n LEFT JOIN delivery_log l USING(news_id) "
       + "WHERE n.review_date=? AND n.archive_check='New' AND n.rating IN ('Интересно','Очень интересно')").bind(day).first();
@@ -582,7 +590,7 @@ export default {
   },
   async scheduled(event, env) {
     await env.DB.prepare(`UPDATE news SET rating = 'Неинтересно' WHERE rating IS NULL AND
-      datetime(review_date || ' 17:48:00', '-3 hours') <= datetime(?)`)
-      .bind(new Date(event.scheduledTime).toISOString()).run();
+      datetime(review_date || ' ' || ?, '-3 hours') <= datetime(?)`)
+      .bind(reviewCutoff + ":00", new Date(event.scheduledTime).toISOString()).run();
   },
 };

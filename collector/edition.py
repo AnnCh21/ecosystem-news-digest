@@ -1,7 +1,7 @@
 """Run the editorial stages against the authenticated project Worker."""
 import argparse
 import base64
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, time as clock_time
 from functools import lru_cache
 from html import escape, unescape
 from http.client import HTTPException
@@ -16,8 +16,11 @@ from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
 
-from collect import AGENT, MSK, WORKER, article, download, public_url, store_file, store_items
+from collect import AGENT, COLLECTION_TIME, MSK, WORKER, article, download, public_url, store_file, store_items
 from project_rules import ProjectRules
+
+REVIEW_CUTOFF = clock_time(16, 30)
+PUBLICATION_TIME = clock_time(16, 39)
 
 
 def post_json(url, token, data, timeout=120):
@@ -440,7 +443,7 @@ def review(editor, day):
                         previous[key] = archive_id
         events = [dict(r, other_urls=[a["source_url"] for a in alternatives.get(r["news_id"], [])])
                   for r in primary if r["news_id"] not in previous and not r["is_original"]]
-        end = datetime.fromisoformat(day + "T14:50:00").replace(tzinfo=MSK)
+        end = datetime.combine(date.fromisoformat(day), COLLECTION_TIME, MSK)
         found, reasons = find_originals(editor, events, end)
         promoted = {}
         if found:
@@ -483,14 +486,14 @@ def review(editor, day):
             worker("decision", day=day, row=dict(item, news_id=database_ids[key], main_id=database_ids[item["main_id"]],
                                                  review_date=next_date, summary=summaries[key]["summary"]))
     today = datetime.now(MSK)
-    if today.strftime("%H:%M") >= "17:48":
+    if today.time() >= REVIEW_CUTOFF:
         print("Время экспертного отбора истекло.", flush=True)
         return
     cards = registry("cards", today.date().isoformat())
     print(f"В очереди отправки {len(cards)} карточек.", flush=True)
     failed = []
     for row in cards:
-        if datetime.now(MSK).strftime("%H:%M") >= "17:48":
+        if datetime.now(MSK).time() >= REVIEW_CUTOFF:
             raise ValueError("Время экспертного отбора истекло до завершения очереди")
         card = editor.ask("news-review-card", 'Верни {"headline":"заголовок карточки"} для переданной новости.', row,
                           operation="подготовка карточки эксперту")
@@ -621,14 +624,7 @@ def prepare_publications(editor, rows):
     return sorted(prepared, key=lambda p: (p["rating"] == "Интересно", -p["weight"]))
 
 
-def finalize(editor, day):
-    worker("close", day=day)
-    plan = worker("plan", day=day)["posts"]
-    if plan is not None:
-        for post in plan:
-            worker("publish", day=day, **post)
-        worker("summary", day=day)
-        return
+def prepare_plan(editor, day):
     rows = registry("final", day)
     if not rows:
         print(f"Выпуск за {day}: нет отобранных новостей для публикации.")
@@ -640,7 +636,24 @@ def finalize(editor, day):
         row["materials"] = worker("materials", news_id=row["news_id"])["rows"]
         if not row["short_url"]:
             row["short_url"] = worker("short", news_id=row["news_id"], url=short_link(row["source_url"]))["url"]
-    plan = worker("plan", day=day, posts=prepare_publications(editor, rows))["posts"]
+    return worker("plan", day=day, posts=prepare_publications(editor, rows))["posts"]
+
+
+def finalize(editor, day):
+    edition_date = date.fromisoformat(day)
+    if datetime.now(MSK) < datetime.combine(edition_date, REVIEW_CUTOFF, MSK):
+        raise ValueError(f"Отбор за {day} ещё открыт до {REVIEW_CUTOFF:%H:%M} МСК")
+    worker("close", day=day)
+    plan = worker("plan", day=day)["posts"]
+    if plan is None:
+        plan = prepare_plan(editor, day)
+    if not plan:
+        return
+    publish_at = datetime.combine(edition_date, PUBLICATION_TIME, MSK)
+    delay = (publish_at - datetime.now(MSK)).total_seconds()
+    if delay > 0:
+        print(f"Проверка завершена. Ожидаем {PUBLICATION_TIME:%H:%M} МСК для отправки.", flush=True)
+        time.sleep(delay)
     for post in plan:
         worker("publish", day=day, **post)
     worker("summary", day=day)

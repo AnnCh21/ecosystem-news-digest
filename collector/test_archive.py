@@ -6,8 +6,8 @@ import collect as c
 
 
 class ArchiveTests(unittest.TestCase):
-    start = datetime(2026, 12, 8, 14, 50, tzinfo=c.MSK)
-    end = datetime(2026, 12, 9, 14, 50, tzinfo=c.MSK)
+    start = datetime(2026, 12, 8, 12, 42, tzinfo=c.MSK)
+    end = datetime(2026, 12, 9, 12, 42, tzinfo=c.MSK)
     root = "https://example.org/"
     patterns = c.matchers(json.loads(c.CONFIG.read_text(encoding="utf-8")))
 
@@ -28,7 +28,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_bank_publication_time_and_exclusive_end(self):
         entries = [dict(slug="bank-premium", title="Банк обновил набор привилегий", textshort="Клиентам доступны новые услуги",
-                        publishedAt="2026-12-09T11:24:10.346Z"),
+                        publishedAt="2026-12-09T09:24:10.346Z"),
                    dict(slug="later",title="Другая новость",publishedAt=self.end.isoformat())]
         data = json.dumps({"response":{"total":2,"items":entries}}).encode()
         with patch.object(c,"download",return_value=(data,self.root)):
@@ -77,7 +77,7 @@ class ArchiveTests(unittest.TestCase):
             return (f"<rss><channel><item><title>Новость</title><link>{self.root}{hour}</link>"
                     f"<pubDate>Tue, 08 Dec 2026 {hour}:00:00 +0300</pubDate>"
                     "<description>Сообщение редакции</description></item></channel></rss>").encode()
-        feeds = {self.root + "old": feed_at(13), self.root + "new": feed_at(16)}
+        feeds = {self.root + "old": feed_at(11), self.root + "new": feed_at(16)}
         depth = c.Coverage()
         with patch.object(c, "download", side_effect=lambda url: (feeds[url], url)), patch.object(
             c, "archive_records", return_value=(0, ["архив недоступен"])
@@ -156,7 +156,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertGreater(depth.oldest, self.start)
 
     def test_frank_uses_publication_date_for_the_matching_link(self):
-        page = '<script>data=[{date:"2026-12-08T15:00:00+03:00",link:"/news/a"},{link:"/news/b",date:"2026-12-07T10:00:00+03:00"}]</script>'
+        page = '<script>data=[{date:"2026-12-08T12:52:00+03:00",link:"/news/a"},{link:"/news/b",date:"2026-12-07T10:00:00+03:00"}]</script>'
         dates = c.frank_dates(c.BeautifulSoup(page, "html.parser"), self.root)
         self.assertEqual(dates[self.root + "news/a"], self.start + c.timedelta(minutes=10))
         self.assertEqual(dates[self.root + "news/b"].astimezone(c.MSK).hour, 10)
@@ -167,7 +167,7 @@ class ArchiveTests(unittest.TestCase):
                    required_sections=["Все новости"], feed_sections={url: ["Технологии"]})
         entries = "".join(f"<item><title>Текст</title><description>Сообщение</description>"
                           f"<link>{self.root}{hour}</link><pubDate>Tue, 08 Dec 2026 {hour}:00:00 +0300</pubDate></item>"
-                          for hour in (16, 13))
+                          for hour in (16, 11))
         feed = f"<rss><channel>{entries}</channel></rss>".encode()
         with patch.object(c, "download", return_value=(feed, url)), patch.object(
             c, "archive_records", return_value=(0, ["архив недоступен"])

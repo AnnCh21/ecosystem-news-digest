@@ -173,7 +173,7 @@ class RulesTests(unittest.TestCase):
 
     def run_review_stages(self, directory, stages):
         snapshot = Path(directory) / "candidates.json"
-        snapshot.write_text(json.dumps(dict(window_end="2026-12-12T11:50:00+00:00", items=[],
+        snapshot.write_text(json.dumps(dict(window_end="2026-12-12T09:42:00+00:00", items=[],
                                             rules_sha256=self.rules.version)), encoding="utf-8")
         for stage in stages:
             args = ["edition", stage, "--anchor", "2026-12-12T12:00:00+00:00", "--file", str(snapshot)]
@@ -222,6 +222,31 @@ class RulesTests(unittest.TestCase):
             path = Path(directory)/"candidates.json"
             collect.collect(collect.date(2020,1,1),None,path,None)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["rules_sha256"], self.rules.version)
+
+    def test_search_window_changes_at_1242_moscow(self):
+        cutoff = collect.datetime(2020, 1, 10, 9, 42, tzinfo=collect.UTC)
+        day = collect.timedelta(days=1)
+        self.assertEqual(collect.window(anchor=cutoff - collect.timedelta(seconds=1)),
+                         (cutoff - 2 * day, cutoff - day))
+        self.assertEqual(collect.window(anchor=cutoff), (cutoff - day, cutoff))
+        self.assertEqual(collect.window(cutoff.date(), cutoff + day), (cutoff - day, cutoff))
+
+    def test_final_schedule_for_prepared_and_replayed_editions(self):
+        day = "2020-01-10"
+        post = {"ids": ["n1"]}
+        for stamp, wait, cached in [("16:30:00", 540, False), ("16:38:59", 1, True),
+                                    ("16:39:00", 0, False), ("17:00:00", 0, True)]:
+            now = edition.datetime.fromisoformat(day + "T" + stamp + "+03:00")
+            with self.subTest(stamp=stamp), patch.object(edition, "datetime", wraps=edition.datetime) as clock, \
+                    patch.object(edition, "prepare_plan", return_value=[post]) as prepare, \
+                    patch.object(edition, "worker", return_value={"posts": [post] if cached else None}) as worker, \
+                    patch.object(edition.time, "sleep") as sleep:
+                clock.now.return_value = now
+                edition.finalize(None, day)
+                self.assertEqual(prepare.call_count, int(not cached))
+                self.assertEqual(sleep.call_args_list, [call(wait)] if wait else [])
+                self.assertEqual(worker.call_args_list, [call("close", day=day), call("plan", day=day),
+                                                        call("publish", day=day, **post), call("summary", day=day)])
 
     def test_empty_final_edition_skips_telegram_summary(self):
         day = "2026-12-12"

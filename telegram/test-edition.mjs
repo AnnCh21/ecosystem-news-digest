@@ -34,11 +34,12 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
   const key = "k".repeat(32);
   const env = {DB:db, SETUP_KEY:key, REVIEW_DISPATCH_KEY:key, TELEGRAM_BOT_TOKEN:"local"};
   const day = "2020-01-10";
-  async function call(action, input={}) {
+  async function call(action, input={}, expected=200) {
     const result = await worker.fetch(new Request("https://example.org/edition", {method:"POST",
       headers:{Authorization:"Bearer "+key},body:JSON.stringify({action,day,...input})}),env);
     const body = await result.text();
-    assert.equal(result.status,200,body);
+    assert.equal(result.status,expected,body);
+    if (expected !== 200) return;
     return JSON.parse(body);
   }
   let sends = 0;
@@ -58,16 +59,38 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
       event_type:"запуск",source_type:"СМИ",summary:"новость",reason:"источник",relevant:true,review_date:day}});
   }
   assert.equal((await call("queue",{queue:"pending"})).rows.length,0);
-  const clock = t.mock.method(Date,"now",()=>Date.parse(day+"T12:00:00Z"));
+  let now = Date.parse(day+"T13:29:59Z");
+  t.mock.method(Date,"now",()=>now);
+  async function collectAt(end) {
+    const response = await worker.fetch(new Request("https://example.org/collect", {method:"POST",
+      headers:{Authorization:"Bearer "+key},body:JSON.stringify({window_end:day+"T"+end+"Z",items:[]})}),env);
+    return response.status;
+  }
+  assert.equal(await collectAt("09:42:00"),200);
+  assert.equal(await collectAt("09:42:01"),400);
   await call("card",{news_id:"a",headline:"Заголовок карточки"});
   await call("card",{news_id:"a",headline:"Заголовок карточки"});
   assert.equal(sends,1);
-  clock.mock.restore();
+  await call("close",{},409);
+  await call("queue",{queue:"final"},409);
+  await call("short",{news_id:"a",url:"https://clck.ru/test"},409);
+  await worker.scheduled({scheduledTime:now},env);
+  assert.equal(sql.prepare("SELECT rating FROM news WHERE news_id='c'").get().rating,null);
   sql.exec("UPDATE news SET rating='Интересно' WHERE news_id IN ('a','b')");
+  now = Date.parse(day+"T13:30:00Z");
+  await call("card",{news_id:"c",headline:"Карточка"},409);
+  await worker.scheduled({scheduledTime:now},env);
+  assert.equal(sql.prepare("SELECT rating FROM news WHERE news_id='c'").get().rating,"Неинтересно");
   await call("close");
+  assert.equal((await call("short",{news_id:"a",url:"https://clck.ru/test"})).url,"https://clck.ru/test");
   assert.deepEqual((await call("queue",{queue:"final"})).rows.map(r=>r.news_id),["a","b"]);
   const post = {ids:["a","b"],rating:"Интересно",html:"дайджест",attachments:[],corrections:{a:"исправлено"}};
   assert.deepEqual((await call("plan",{posts:[post]})).posts,[post]);
+  now = Date.parse(day+"T13:38:59Z");
+  await call("publish",post,409);
+  await call("summary",{},409);
+  assert.equal(sends,1);
+  now = Date.parse(day+"T13:39:00Z");
   assert.equal((await call("publish",post)).message_id,77);
   assert.equal((await call("publish",post)).already_sent,true);
   assert.equal(sends,2);

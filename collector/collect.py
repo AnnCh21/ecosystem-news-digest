@@ -23,6 +23,7 @@ from bs4 import BeautifulSoup
 
 MSK = timezone(timedelta(hours=3))
 UTC = timezone.utc
+COLLECTION_TIME = time(12, 42)
 CONFIG = Path(__file__).with_name("monitoring.json")
 WORKER = "https://news-digest-ecosystem-bot.news-digest-ecosystem.workers.dev/collect"
 MAX_BYTES = 4_000_000
@@ -35,11 +36,11 @@ def window(day=None, anchor=None):
     now = datetime.now(UTC)
     ref = anchor or now
     local = ref.astimezone(MSK)
-    end = datetime.combine(day or local.date(), time(14, 50), MSK)
+    end = datetime.combine(day or local.date(), COLLECTION_TIME, MSK)
     if day is None and end > local:
         end -= timedelta(days=1)
     if end > now:
-        raise ValueError("Окно ещё не закончилось в 14:50 МСК")
+        raise ValueError(f"Окно поиска заканчивается в {COLLECTION_TIME:%H:%M} МСК")
     return end - timedelta(days=1), end
 
 
