@@ -143,6 +143,33 @@ class EventGroupTests(unittest.TestCase):
         self.assertEqual(set(result), {"n1"})
         self.assertEqual(editor.ask.call_count, 2)
 
+    def test_isolate_overlapping_groups_and_unverified_originals(self):
+        ids = {"n1","n2","n3","n4","n5","n6","n7","n8"}
+        groups = [
+            dict(main="n1", others=["n2"], reason="А"),
+            dict(main="n3", others=["n2"], reason="Б"),
+            dict(main="n4", others=["n5"], reason="В"),
+            dict(main="n6", others=["n7"], reason="Г"),
+        ]
+        result = dict(singles=["n8"], groups=groups)
+        accepted, complete = edition.checked_groups(result, ids, {"n5","n6"})
+        self.assertFalse(complete)
+        self.assertEqual(set(accepted), {"n6","n7","n8"})
+        self.assertEqual(accepted["n7"][0], "n6")
+        result["singles"].append("n7")
+        self.assertEqual(set(edition.checked_groups(result, ids, {"n5","n6"})[0]), {"n8"})
+
+    def test_retry_corrects_overlapping_ids(self):
+        editor = Mock()
+        group = dict(main="n1", others=["n2"], reason="А")
+        editor.ask.side_effect = [dict(singles=["n2","n3"],groups=[group]),
+                                  dict(singles=["n3"],groups=[group])]
+        deferred = Mock()
+        result = edition.group_events(editor, [{"news_id":k} for k in ("n1","n2","n3")],defer=deferred)
+        self.assertEqual(result["n2"][0],"n1")
+        self.assertIn("n2",editor.ask.call_args.args[1])
+        deferred.assert_not_called()
+
     def test_cross_batch_decisions_reach_worker_once_per_event(self):
         titles = [story[0] for story in STORIES] + CONTROLS + [story[1] for story in STORIES]
         rows = [dict(news_id=f"db-{i}", title=t, source_url=f"https://example.org/{i}") for i,t in enumerate(titles)]

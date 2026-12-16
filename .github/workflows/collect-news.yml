@@ -9,7 +9,7 @@ on:
       stage:
         description: 'Сбор и карточки либо выпуск после закрытия отбора'
         type: choice
-        options: [collect, qualify, final, check]
+        options: [collect, qualify, final, check, close-16-dec]
         default: collect
       window_date:
         description: 'Дата окончания уже завершившегося окна по Москве (ГГГГ-ММ-ДД). Пусто — последнее закрытое окно.'
@@ -64,6 +64,10 @@ jobs:
           if result.get("progress_version") != 1:
               sys.exit("Обновите Worker для сохранения промежуточных результатов.")
           print("Worker подтвердил доступ к очереди D1 и поддержку промежуточных результатов.")
+          import datetime
+          if datetime.datetime.now(datetime.timezone.utc).date().isoformat() == "2026-12-16":
+              status = worker("manual-status", day="2026-12-16")
+              print("Режим отбора 16 декабря", status)
           PY
   collect:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event.schedule == '42 9 * * *' || inputs.stage == 'collect' || inputs.stage == 'qualify')
@@ -131,7 +135,7 @@ jobs:
           fi
 
   final:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event.schedule == '30 13 * * *' || inputs.stage == 'final')
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event.schedule == '30 13 * * *' || inputs.stage == 'final' || (inputs.stage == 'close-16-dec' && inputs.window_date == '2026-12-16'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     concurrency:
@@ -156,8 +160,12 @@ jobs:
           echo "EDITION_ANCHOR=$created" >> "$GITHUB_ENV"
       - name: Закрыть отбор и отправить проверенные посты не раньше 16:39 МСК
         env:
+          STAGE: ${{ inputs.stage }}
           REVIEW_DISPATCH_KEY: ${{ secrets.REVIEW_DISPATCH_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NEWS_AI_CREDITS_ONLY: ${{ vars.NEWS_AI_CREDITS_ONLY }}
           NEWS_AI_MODEL: ${{ vars.NEWS_AI_MODEL }}
-        run: python3 -B collector/edition.py final --anchor "$EDITION_ANCHOR"
+        run: |
+          args=()
+          if [[ "$STAGE" == "close-16-dec" ]]; then args+=(--manual-close); fi
+          python3 -B collector/edition.py final --anchor "$EDITION_ANCHOR" "${args[@]}"

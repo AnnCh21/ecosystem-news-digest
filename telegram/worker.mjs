@@ -2,6 +2,11 @@ const chatId = "-1005741455682";
 const botUsername = "EcosystemNews_gpb_bot";
 const reviewCutoff = "16:30";
 const publicationTime = "16:39";
+// Only the interrupted December 16 edition waits for an explicit operator close.
+const manualDay = "2026-12-16";
+async function manualClosed(db) {
+  return !!(await db.prepare("SELECT day FROM manual_review_closed WHERE day=?").bind(manualDay).first());
+}
 const webhookUpdates = ["callback_query", "chat_member"];
 const probeText = "Проверка подключения канала отбора к Cloudflare.";
 const panelText = "Эксперт канала\n\nЧтобы оценивать новости, нажмите «Принять роль эксперта». Когда закончите, нажмите «Освободить роль». Одновременно роль может занимать один участник.";
@@ -195,11 +200,15 @@ async function record(env, q, receivedAt) {
   } else if (action === "digest:release") {
     statement = db.prepare("DELETE FROM experts WHERE chat_id = ? AND user_id = ? AND " + unseen).bind(chatId, user, q.id);
   } else if (labels.has(action)) {
+    await ensureSchema(db);
     statement = db.prepare(`UPDATE news SET rating = ?
       WHERE news_id = (SELECT news_id FROM delivery_log WHERE review_message_id = ?)
-        AND review_date = date(?, '+3 hours') AND time(?, '+3 hours') < ?
+        AND ((review_date = ? AND date(?, '+3 hours') >= review_date
+              AND NOT EXISTS (SELECT 1 FROM manual_review_closed WHERE day=review_date))
+          OR (review_date <> ? AND review_date = date(?, '+3 hours') AND time(?, '+3 hours') < ?))
         AND EXISTS (SELECT 1 FROM experts WHERE chat_id = ? AND user_id = ?) AND ` + unseen)
-      .bind(labels.get(action), q.message.message_id, receivedAt, receivedAt, reviewCutoff + ":00", chatId, user, q.id);
+      .bind(labels.get(action), q.message.message_id, manualDay, receivedAt, manualDay, receivedAt, receivedAt,
+            reviewCutoff + ":00", chatId, user, q.id);
   } else {
     return "Неизвестная кнопка.";
   }
@@ -256,6 +265,7 @@ async function ensureSchema(db) {
 }
 
 async function migrate(db) {
+  await db.prepare("CREATE TABLE IF NOT EXISTS manual_review_closed (day TEXT PRIMARY KEY, closed_at TEXT NOT NULL)").run();
   const info = await db.prepare("PRAGMA table_info(news)").all();
   const columns = new Set(info.results.map(c => c.name));
   for (const [name, definition] of [
@@ -356,7 +366,7 @@ async function dispatchReview(request, env, automatic = false) {
   const newsId = matches.results[0]?.news_id ?? await collectedNewsId(source);
   const stamp = new Date(Date.now() + 3 * 3600000).toISOString();
   const day = stamp.slice(0, 10);
-  if (stamp.slice(11, 16) >= reviewCutoff)
+  if (day === manualDay ? await manualClosed(db) : stamp.slice(11, 16) >= reviewCutoff)
     return reply(`Сегодня отбор уже закрыт. Запустите в день отбора до ${reviewCutoff} МСК.`, 409);
   const previous = await db.prepare("SELECT review_message_id FROM delivery_log WHERE news_id = ?").bind(newsId).first();
   if (previous?.review_message_id) return enableReviewButtons(env, newsId, previous.review_message_id);
@@ -439,11 +449,30 @@ async function edition(request, env) {
   const now = new Date(Date.now() + 3 * 3600000).toISOString();
   const today = now.slice(0, 10);
   const localTime = now.slice(11, 16);
-  const closed = day < today || (day === today && localTime >= reviewCutoff);
-  const canPublish = day < today || (day === today && localTime >= publicationTime);
   if (!["materials", "short"].includes(action) && (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > today))
     return reply("Проверьте дату выпуска.", 400);
   await ensureSchema(db);
+  const closed = day === manualDay ? await manualClosed(db) :
+    day < today || (day === today && localTime >= reviewCutoff);
+  const canPublish = day === manualDay ? closed :
+    day < today || (day === today && localTime >= publicationTime);
+  if (action === "manual-status" && day === manualDay) {
+    const counts = await db.prepare(`SELECT count(*) AS total,
+      count(p.checked_summary) AS summaries, count(p.decision_json) AS decisions,
+      count(n.archive_check) AS completed, count(n.review_date) AS selected,
+      count(l.review_message_id) AS delivered, count(n.rating) AS rated,
+      count(l.final_message_id) AS published
+      FROM news n LEFT JOIN delivery_log l USING(news_id)
+      LEFT JOIN qualification_progress p USING(news_id) WHERE ${isoSearchDate}=?`).bind(day).first();
+    return Response.json({manual_day:day, manual_open:!closed, counts});
+  }
+  if (action === "manual-close" && day === manualDay && input.confirm === manualDay) {
+    const [, result] = await db.batch([
+      db.prepare("INSERT OR IGNORE INTO manual_review_closed(day,closed_at) VALUES (?,datetime('now'))").bind(day),
+      db.prepare("UPDATE news SET rating='Неинтересно' WHERE review_date=? AND rating IS NULL AND archive_check='New'").bind(day),
+    ]);
+    return Response.json({closed:result.meta.changes, manual_closed:true});
+  }
   if (action === "queue") {
     const conditions = {
       pending: isoSearchDate + "=?",
@@ -459,7 +488,8 @@ async function edition(request, env) {
       "news n LEFT JOIN delivery_log l USING(news_id)";
     const {results} = await db.prepare("SELECT " + fields + " FROM " + from + " WHERE "
       + conditions[input.queue] + " AND n.news_id>? ORDER BY n.news_id LIMIT 100").bind(day, input.after || "").all();
-    return Response.json({rows: results, qualification_version: 2, progress_version: 1});
+    return Response.json({rows: results, qualification_version: 2, progress_version: 1,
+      manual_day:manualDay, manual_open:day === manualDay && !closed});
   }
   if (action === "checkpoint") {
     const rows = input.rows;
@@ -535,7 +565,8 @@ async function edition(request, env) {
   }
   if (action === "short" && /^https:\/\/clck\.ru\/[A-Za-z0-9]+$/.test(input.url)) {
     const row = await db.prepare("SELECT review_date FROM news n WHERE news_id=? AND " + qualified).bind(id).first();
-    if (!row?.review_date || row.review_date > today || (row.review_date === today && localTime < reviewCutoff))
+    if (!row?.review_date || row.review_date > today ||
+        (row.review_date === manualDay ? !(await manualClosed(db)) : row.review_date === today && localTime < reviewCutoff))
       return reply("Ссылка доступна после закрытия отбора.", 409);
     const [_, found] = await db.batch([
       db.prepare("UPDATE news SET short_url=? WHERE news_id=? AND rating IN ('Интересно','Очень интересно') AND coalesce(short_url,'')=''").bind(input.url,id),
@@ -676,8 +707,8 @@ export default {
     } catch { return reply("Повторите доставку.", 503); }
   },
   async scheduled(event, env) {
-    await env.DB.prepare(`UPDATE news SET rating = 'Неинтересно' WHERE rating IS NULL AND
+    await env.DB.prepare(`UPDATE news SET rating = 'Неинтересно' WHERE rating IS NULL AND review_date <> ? AND
       datetime(review_date || ' ' || ?, '-3 hours') <= datetime(?)`)
-      .bind(reviewCutoff + ":00", new Date(event.scheduledTime).toISOString()).run();
+      .bind(manualDay, reviewCutoff + ":00", new Date(event.scheduledTime).toISOString()).run();
   },
 };

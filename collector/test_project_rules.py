@@ -250,6 +250,20 @@ class RulesTests(unittest.TestCase):
                 self.assertEqual(worker.call_args_list, [call("close", day=day), call("plan", day=day),
                                                         call("publish", day=day, **post), call("summary", day=day)])
 
+    def test_one_off_manual_release(self):
+        day = "2026-12-16"
+        with patch.object(edition, "worker") as worker:
+            edition.finalize(None, day)
+            worker.assert_not_called()
+            with self.assertRaises(ValueError):
+                edition.finalize(None, "2026-12-17", manual_close=True)
+            worker.assert_not_called()
+            worker.side_effect = [{"manual_closed":True},{"posts":None},{"rows":[]}]
+            with patch.object(edition, "datetime", wraps=edition.datetime) as clock:
+                clock.now.return_value = edition.datetime.fromisoformat("2026-12-16T19:00:00+03:00")
+                edition.finalize(None, day, manual_close=True)
+            self.assertEqual(worker.call_args_list[0], call("manual-close",day=day,confirm=day))
+
     def test_empty_final_edition_skips_telegram_summary(self):
         day = "2026-12-12"
         with patch.object(edition, "worker", side_effect=[{}, {"posts": None}, {"rows": []}]) as worker:

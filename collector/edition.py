@@ -1,6 +1,7 @@
 """Run the editorial stages against the authenticated project Worker."""
 import argparse
 import base64
+from collections import Counter
 import hashlib
 from datetime import date, datetime, timedelta, time as clock_time
 from functools import lru_cache
@@ -22,6 +23,7 @@ from project_rules import ProjectRules
 
 REVIEW_CUTOFF = clock_time(16, 30)
 PUBLICATION_TIME = clock_time(16, 39)
+MANUAL_DAY = "2026-12-16"
 
 
 def post_json(url, token, data, timeout=120):
@@ -273,6 +275,44 @@ def mark_pending(day, database_ids, key, reason):
     print(f"::warning::{database_ids[key]} — требуется проверка. {reason}", flush=True)
 
 
+def checked_groups(result, expected, originals):
+    """Only accept complete, disjoint events from one model response."""
+    if not isinstance(result, dict):
+        return {}, False
+    singles, groups = result.get("singles"), result.get("groups")
+    if not isinstance(singles, list) or not isinstance(groups, list):
+        return {}, False
+    candidates = []
+    seen = Counter()
+    clean = True
+    for key in singles:
+        if isinstance(key, str) and key in expected:
+            seen[key] += 1
+            candidates.append(([key], "Единственный источник"))
+        else:
+            clean = False
+    for group in groups:
+        if not isinstance(group, dict):
+            return {}, False
+        main, others, reason = group.get("main"), group.get("others"), group.get("reason")
+        if not isinstance(others, list):
+            return {}, False
+        ids = [main, *others]
+        known = [k for k in ids if isinstance(k, str) and k in expected]
+        # Count even rejected groups so their members cannot slip through as singles.
+        seen.update(known)
+        if (not others or len(known) != len(ids) or not text_field(reason)
+                or (originals.intersection(known) and main not in originals)):
+            clean = False
+            continue
+        candidates.append((ids, reason))
+    accepted = {}
+    for ids, reason in candidates:
+        if all(seen[k] == 1 for k in ids):
+            accepted.update((k, (ids[0], reason)) for k in ids)
+    return accepted, clean and accepted.keys() == expected
+
+
 def group_events(editor, mentions, *, defer=None):
     """Assign one main source to each event before any D1 decision is saved."""
     expected = {row["news_id"] for row in mentions}
@@ -291,35 +331,21 @@ def group_events(editor, mentions, *, defer=None):
     )
     originals = {r["news_id"] for r in mentions if r.get("is_original")}
     partial = {}
-    for _ in range(2):
+    feedback = ""
+    for attempt in range(2):
         try:
-            result = editor.ask("news-qualification", task, {"mentions": mentions}, operation="группировка событий выпуска")
+            result = editor.ask("news-qualification", task + feedback, {"mentions": mentions}, operation="группировка событий выпуска")
         except (ValueError, TypeError, KeyError):
             continue
-        if not isinstance(result, dict):
-            continue
-        singles, groups = result.get("singles"), result.get("groups")
-        if not isinstance(singles, list) or not isinstance(groups, list):
-            continue
-        assignments = [(key, key, "Единственный источник") for key in singles]
-        for group in groups:
-            if not isinstance(group, dict):
-                break
-            main, others, reason = group.get("main"), group.get("others"), group.get("reason")
-            if not isinstance(others, list) or not others or not text_field(reason):
-                break
-            assignments.extend((key, main, reason) for key in [main, *others])
-        else:
-            if not all(isinstance(key, str) for key, _, _ in assignments):
-                continue
-            indexed = {key: (main, reason) for key, main, reason in assignments}
-            if (len(indexed) != len(assignments) or not indexed.keys() <= expected
-                    or any(indexed[key][0] not in originals for key in originals & indexed.keys())):
-                continue
-            if indexed.keys() == expected:
-                return indexed
-            if len(indexed) > len(partial):
-                partial = indexed
+        indexed, complete = checked_groups(result, expected, originals)
+        if complete:
+            return indexed
+        missing = sorted(expected - indexed.keys())
+        print(f"Группировка, попытка {attempt+1}. Подтверждено {len(indexed)} из {len(expected)}.", flush=True)
+        feedback = (" Верни заново весь выпуск. Не дублируй main в others и не включай членов групп в singles. "
+                    "Проверь выбор первоисточника. Не подтверждены ID " + json.dumps(missing))
+        if len(indexed) > len(partial):
+            partial = indexed
     if defer and partial:
         for key in expected - partial.keys():
             defer(key, "Не подтверждена группа события")
@@ -466,7 +492,9 @@ def qualify(editor, facts, database_ids, summaries, day, *, fingerprints=None):
         '"companies":"…","category":"…","event_type":"…","source_type":"…","is_original":false,'
         '"relevant":true,"priority":1,"relevance_reason":"Факт и решающий критерий",'
         '"needs_check":false,"check_analogs":false}]}. '
-        'Все ключи обязательны. Неизвестные текстовые поля отклонённой новости заполни пустой строкой. '
+        'Все ключи обязательны. country, companies, category, source_type, event_type и relevance_reason — строки, '
+        'даже для одной компании. Несколько компаний перечисли через запятую. Не возвращай массивы. '
+        'Неизвестные текстовые поля отклонённой новости заполни пустой строкой. '
         'Укажи точные направления из event_types через /, основное первым. Для исключённого сюжета '
         'вне направлений допустима пустая строка. Не путай рубрику, категорию и инфоповод. '
         'Сначала проверь основания приоритета 4, затем остальные по пп. 1.1–1.3. '
@@ -721,15 +749,19 @@ def review(editor, day):
                            main_id=database_ids[item["main_id"]], review_date=next_date, summary=summaries[key]["summary"]))
             if not saved["changed"]:
                 raise ValueError("Решение не записано. Обновите очередь квалификации.")
+        count_new = sum(item["relevant"] and item["main_id"] == key for key, item in decisions.items())
+        print(f"D1 за {day}. Записано решений {len(decisions)}, новых событий {count_new}, "
+              f"отложено {len(deferred)}, дата отбора {next_date}.", flush=True)
     today = datetime.now(MSK)
-    if today.time() >= REVIEW_CUTOFF:
+    manual = today.date().isoformat() == day == MANUAL_DAY
+    if today.time() >= REVIEW_CUTOFF and not manual:
         print("Время экспертного отбора истекло.", flush=True)
         return
     cards = registry("cards", today.date().isoformat())
     print(f"В очереди отправки {len(cards)} карточек.", flush=True)
     failed = []
     for row in cards:
-        if datetime.now(MSK).time() >= REVIEW_CUTOFF:
+        if datetime.now(MSK).time() >= REVIEW_CUTOFF and not manual:
             raise ValueError("Время экспертного отбора истекло до завершения очереди")
         if not valid_priority(row.get("priority")):
             failed.append(row["news_id"])
@@ -945,11 +977,20 @@ def prepare_plan(editor, day):
     return worker("plan", day=day, posts=prepare_publications(editor, rows))["posts"]
 
 
-def finalize(editor, day):
+def finalize(editor, day, *, manual_close=False):
+    if manual_close and day != MANUAL_DAY:
+        raise ValueError("Ручное закрытие разрешено только для 16.12.2026")
+    if day == MANUAL_DAY and not manual_close:
+        print("Выпуск 16 декабря ожидает отдельной команды на закрытие. Автоматический выпуск пропущен.")
+        return
     edition_date = date.fromisoformat(day)
     if datetime.now(MSK) < datetime.combine(edition_date, REVIEW_CUTOFF, MSK):
         raise ValueError(f"Отбор за {day} ещё открыт до {REVIEW_CUTOFF:%H:%M} МСК")
-    worker("close", day=day)
+    if manual_close:
+        if worker("manual-close", day=day, confirm=day).get("manual_closed") is not True:
+            raise ValueError("Ручное закрытие не подтверждено")
+    else:
+        worker("close", day=day)
     plan = worker("plan", day=day)["posts"]
     if plan is None:
         plan = prepare_plan(editor, day)
@@ -963,16 +1004,20 @@ def finalize(editor, day):
     for post in plan:
         worker("publish", day=day, **post)
     worker("summary", day=day)
+    print(f"Выпуск {day} подтверждён, постов {len(plan)}, новостей {sum(len(p['ids']) for p in plan)}.")
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=["review", "expand", "qualify", "final"])
     parser.add_argument("--file", type=Path)
+    parser.add_argument("--manual-close", action="store_true")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--anchor", type=datetime.fromisoformat)
     source.add_argument("--pending-date", type=date.fromisoformat)
     args = parser.parse_args()
+    if args.manual_close and args.stage != "final":
+        parser.error("--manual-close используется только для final")
     rules = ProjectRules()
     if args.pending_date and (args.stage != "qualify" or args.file):
         parser.error("--pending-date используется только для qualify без снимка сбора")
@@ -997,9 +1042,16 @@ def main():
                     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                         print(message, file=summary)
         if args.stage in ("review", "qualify"):
+            if day == MANUAL_DAY:
+                status = worker("manual-status", day=day)
+                if status.get("manual_day") != day or status.get("manual_open") is not True:
+                    raise ValueError("Ручной отбор не подтверждён")
+                print("Перед квалификацией D1", status["counts"], flush=True)
             review(editor, day)
+            if day == MANUAL_DAY:
+                print("После квалификации D1", worker("manual-status", day=day)["counts"], flush=True)
         elif args.stage == "final":
-            finalize(editor, day)
+            finalize(editor, day, manual_close=args.manual_close)
     except HTTPError as exc:
         raise SystemExit(f"Этап приостановлен: {urlsplit(exc.url).hostname} HTTP {exc.code}") from None
 

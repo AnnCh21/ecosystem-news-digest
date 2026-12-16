@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
@@ -47,13 +48,14 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
   sql.exec("DROP TABLE qualification_progress");
   t.mock.method(globalThis,"fetch",async (address,options) => {
     if (address.endsWith("/getMe")) return Response.json({ok:true,result:{username:"EcosystemNews_gpb_bot"}});
+    if (address.endsWith("/getChatMember")) return Response.json({ok:true,result:{status:"member"}});
     if (address.endsWith("/getWebhookInfo")) return Response.json({ok:true,result:{url:"https://example.org/telegram"}});
     if (address.endsWith("/sendMessage")) {
       sends++;
       if (sends === 1) assert.equal(JSON.parse(options.body).text,
         "Заголовок карточки\nУсловие подписки.\nhttps://example.org/a\n\n<i>Компания: банк</i>\n<i>Направление: платежи</i>");
     }
-    return Response.json({ok:true,result:{message_id:77,chat:{id:"-1005741455682"}}});
+    return Response.json({ok:true,result:{message_id:sends > 2 ? 78 : 77,chat:{id:"-1005741455682"}}});
   });
   for (const id of ["a","b","c","d"]) {
     sql.prepare("INSERT INTO news(news_id,search_date,source_url,title,summary) VALUES (?,'10.01.20',?,'title','summary')")
@@ -141,4 +143,44 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
   assert.equal(sends,2);
   assert.equal(sql.prepare("SELECT count(*) n FROM delivery_log WHERE final_message_id=77").get().n,2);
   assert.equal(sql.prepare("SELECT summary FROM news WHERE news_id='a'").get().summary,"исправлено");
+
+  const manual = "2026-12-16";
+  now = Date.parse(manual+"T14:30:00Z");
+  sql.exec(`INSERT INTO experts VALUES ('-1005741455682','42');
+    INSERT INTO news(news_id,search_date,source_url,title,summary,companies,category,priority,
+      relevance_check,duplicate_check,archive_check,review_date)
+    VALUES ('m','16.12.26','https://example.org/m','Тема','Текст','Банк','Платежи',1,
+      '🟢','Основное упоминание','New','2026-12-16')`);
+  await worker.scheduled({scheduledTime:now},env);
+  assert.equal(sql.prepare("SELECT rating FROM news WHERE news_id='m'").get().rating,null);
+  await call("close",{day:manual},409);
+  await call("manual-close",{day:manual,confirm:day},409);
+  await call("queue",{day:manual,queue:"final"},409);
+  await call("plan",{day:manual},409);
+  await call("summary",{day:manual},409);
+  await call("card",{day:manual,news_id:"m",headline:"Новость банка"});
+  assert.equal(sends,3);
+  const status = await call("manual-status",{day:manual});
+  assert.equal(status.manual_open,true);
+  assert.equal(status.counts.delivered,1);
+  const hash = createHash("sha256").update("ecosystem-webhook-v1/"+key).digest("hex");
+  const realDate = globalThis.Date;
+  t.mock.method(globalThis,"Date",class extends realDate {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  });
+  async function rate(data) {
+    const callback_query = {data,id:data,from:{id:42},message:{message_id:78,chat:{id:"-1005741455682"}}};
+    const reply = await worker.fetch(new Request("https://example.org/telegram",{method:"POST",
+      headers:{"X-Telegram-Bot-Api-Secret-Token":hash},body:JSON.stringify({callback_query})}),env);
+    assert.equal(reply.status,200);
+    return sql.prepare("SELECT rating FROM news WHERE news_id='m'").get().rating;
+  }
+  assert.equal(await rate("digest:interesting"),"Интересно");
+  assert.equal(await rate("digest:very"),"Очень интересно");
+  await call("manual-close",{day:manual,confirm:manual});
+  assert.equal((await call("manual-status",{day:manual})).manual_open,false);
+  assert.equal(await rate("digest:skip"),"Очень интересно");
+  assert.deepEqual((await call("queue",{day:manual,queue:"final"})).rows.map(r=>r.news_id),["m"]);
+  await call("card",{day:manual,news_id:"m",headline:"Новость банка"},409);
 });

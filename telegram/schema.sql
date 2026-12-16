@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS news (
 
 CREATE INDEX IF NOT EXISTS news_source_url ON news(source_url);
 
+CREATE TABLE IF NOT EXISTS manual_review_closed (day TEXT PRIMARY KEY, closed_at TEXT NOT NULL);
+
 CREATE TABLE IF NOT EXISTS qualification_progress (
   news_id TEXT PRIMARY KEY REFERENCES news(news_id) ON DELETE CASCADE,
   fingerprint TEXT NOT NULL,
