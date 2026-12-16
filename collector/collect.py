@@ -29,7 +29,12 @@ WORKER = "https://news-digest-ecosystem-bot.news-digest-ecosystem.workers.dev/co
 MAX_BYTES = 4_000_000
 AGENT = "EcosystemNewsCollector/1.0 (daily public news monitoring)"
 EVENT = re.compile(r"запус|запуст|запущ|внедр|пилот|исследова|представ|разраб|партнер|сотруднич|договор|тестир|начал|ввел|появ|обнов|расшир|разреш|подключ|выпуст|итог|результат|вырос|рост|сниз|сделк|приобр|одобр|принял|объяв|патент|launch|partner|research|roll.?out|introduc|unveil|acquir|pilot|report|announc|expand|growth|release|adopt|trial|deploy|approv", re.I)
-EXCLUDE = re.compile(r"промокод|прогноз(?:ы|а)? (?:по )?(?:ввп|инфляци)|рекламн[а-я]+ кампани|promo code", re.I)
+
+
+EVENT_DETAIL = re.compile(
+    r"нов(?:ый|ая|ое|ые) (?:дизайн|серия|карт|партнер|механик)|кобренд|ко бренд|"
+    r"выбор категори|прогнозиру|внес(?:ен|л)|чтени|законопроект|вступит в силу|"
+    r"прекрат|закрыва|открыва|тесту|проверя|проверк[аи] наличия|test(?:s|ing)?|forecast|redesign", re.I)
 
 
 def window(day=None, anchor=None):
@@ -129,7 +134,9 @@ def term_pattern(term):
     # Accept common inflections of multi-letter Russian words.
     parts = []
     for word in words:
-        if re.fullmatch(r"[а-я]{5,}", word):
+        if word in {"проверить", "проверка", "проверять"}:
+            parts.append(r"провер(?:к|и|я)[а-я]*")
+        elif re.fullmatch(r"[а-я]{5,}", word):
             root = re.sub(r"(?:иями|ами|ого|ему|ая|ой|ый|ые|ие|ую|ия|ие|ий|ых|ах|ов|а|я|ы|и|у|е)$", "", word)
             parts.append(re.escape(root) + "[а-я]*")
         else:
@@ -165,12 +172,11 @@ def matchers(config):
 def classify(title, body, patterns):
     text = normalize(title + " " + body)
     topics, companies, events = patterns
-    if EXCLUDE.search(text) or not events.search(text):
-        return [], []
+    # Restriction terms can occur in a qualifying story. Evaluate them in context at review.
     categories = [name for name, simple, combinations in topics
                   if (simple and simple.search(text)) or
                   any(all(p.search(text) for p in group) for group in combinations)]
-    if not categories:
+    if not categories or not (events.search(text) or EVENT_DETAIL.search(text)):
         return [], []
     return categories, [name for name, pattern in companies if pattern.search(text)]
 
@@ -271,6 +277,10 @@ def article(url):
     title = clean(title or (h1.get_text(" ", strip=True) if h1 else ""))
     assets = [material(base, a["href"], "report", a.get_text(" ", strip=True) or title)
               for a in content.select("a[href]") if re.search(r"\.pdf(?:$|[?#])", a["href"], re.I)]
+    for image in content.select("figure img, article img, .article-body img"):
+        link = image.get("data-src") or image.get("src")
+        if link and not link.startswith("data:"):
+            assets.append(material(base, link, "image", image.get("alt") or title))
     if meta("og:image"):
         assets.append(material(base, meta("og:image"), "image", title))
     return item(public_url(base, base), title, plain(desc), pub, [a for a in assets if a])
@@ -879,8 +889,10 @@ def telegram_source(src, start, end, coverage=None):
                 post_url = "https://t.me/" + post
                 assets = [material(post_url, a["href"], "report", a.get_text(" ", strip=True) or title)
                           for a in body.select("a[href]") if re.search(r"\.pdf(?:$|[?#])",a["href"],re.I)]
-                if msg.select_one(".tgme_widget_message_photo_wrap"):
-                    assets.append({"kind":"image", "file_url":None, "title":title[:500]})
+                for photo in msg.select(".tgme_widget_message_photo_wrap"):
+                    match = re.search(r"""url\(\s*['"]?([^'")]+)""", photo.get("style", ""))
+                    image = material(post_url, match[1], "image", title) if match else None
+                    assets.append(image or {"kind":"image", "file_url":None, "title":title[:500]})
                 entries.append(item(post_url, title, " ".join(lines), published, [a for a in assets if a]))
         if not dates:
             if not visited:

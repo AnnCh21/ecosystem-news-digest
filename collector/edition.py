@@ -121,6 +121,8 @@ def expand_search(editor, snapshot, path):
     try:
         found = editor.ask("news-search",
             'Проведи тематический поиск и расширение по новым игрокам и терминам в заданном окне. '
+            'Проверь контекст ограничений, исключения, предмет события и стадию. Одно стоп-слово '
+            'не исключает новость. Не ограничивай охват крупнейшими компаниями. '
             'Верни {"publications":[{"url":"ссылка на оригинал","category":"категория","companies":"участники"}]}. '
             'Если дополнительных подтверждённых новостей нет, верни пустой список.',
             search_data, search=True)
@@ -351,6 +353,91 @@ def send_review_card(day, key, headline):
             raise
 
 
+def valid_priority(value):
+    return type(value) is int and 1 <= value <= 4
+
+
+def read_evidence(url):
+    try:
+        return evidence(url).strip()
+    except (OSError, HTTPException, ValueError):
+        return ""
+
+
+def validate_decision(item, allowed):
+    if type(item.get("relevant")) is not bool or type(item.get("is_original")) is not bool:
+        raise ValueError("Не завершена проверка релевантности")
+    if not isinstance(item.get("relevance_reason"), str) or not 0 < len(item["relevance_reason"].strip()) <= 4000:
+        raise ValueError("Требуется обоснование релевантности")
+    if (item["relevant"] or item.get("priority") is not None) and not valid_priority(item.get("priority")):
+        raise ValueError("Проверьте приоритет новости")
+    values = [v.strip() for v in item["event_type"].split("/")] if item.get("event_type") else []
+    if (not values and item["relevant"]) or any(v not in allowed for v in values) or len(set(values)) != len(values):
+        raise ValueError("Направление инфоповода отсутствует или не соответствует справочнику")
+    item["event_type"] = " / ".join(values)
+
+
+def qualify(editor, facts, database_ids, summaries, day):
+    allowed = editor.rules.event_types()
+    task = (
+        'Выполни шаг 1 для каждого кандидата. Верни {"rows":[{"news_id":"…","country":"…",'
+        '"companies":"…","category":"…","event_type":"…","source_type":"…","is_original":false,'
+        '"relevant":true,"priority":1,"relevance_reason":"Факт и решающий критерий",'
+        '"needs_check":false,"check_analogs":false}]}. '
+        'Укажи точные направления из event_types через /, основное первым. Для исключённого сюжета '
+        'вне направлений допустима пустая строка. Не путай рубрику, категорию и инфоповод. '
+        'Сначала проверь основания приоритета 4, затем остальные по пп. 1.1–1.3. '
+        'priority – целое число 1–4, для отклонённого вне фокуса null. Стоп-слова проверяй в контексте. '
+        'is_original=true только у подтверждённой публикации автора. Пересказ сам по себе не основание отказа. '
+        'При нехватке подтверждений верни needs_check=true, relevant=null и укажи, что проверить. '
+        'Для зарубежного решения без подтверждённого сравнения с российскими аналогами укажи check_analogs=true.')
+    decisions = {}
+    for start in range(0, len(facts), 12):
+        batch = facts[start:start + 12]
+        result = review_batch(editor, "news-qualification", "оценка релевантности", task,
+                              batch, field="requested", event_types=allowed)
+        for row in batch:
+            key = row["news_id"]
+            item = result[key]
+            if (not row["source_text"] or item.get("needs_check") or item.get("check_analogs")
+                    or item.get("relevant") is None or row.get("relevance_check") == "Требуется проверка"):
+                reason = item.get("relevance_reason") or "Проверить содержание и стадию события"
+                if not row["source_text"]:
+                    reason = "Не удалось прочитать публикацию. Повторно проверить факт и стадию."
+                changed = worker("recheck", day=day, news_id=database_ids[key], reason=reason)
+                if not changed["changed"]:
+                    raise ValueError("Запись уже обработана, обновите очередь")
+                source = read_evidence(row["source_url"]) or row["source_text"]
+                row.update(source_text=source, source_excerpt=source[:3500])
+                retry = editor.ask("news-qualification", task +
+                    ' Это заключительная проверка. Повторно ищи первоисточники и подтверждающие документы, '
+                    'при необходимости российские аналоги по конкретному действию клиента на дату события. '
+                    'Укажи проверенный факт сравнения и прямую ссылку в relevance_reason. Пустая выдача '
+                    'не доказывает отсутствия аналогов. Если условие не подтверждено, верни relevant=false '
+                    'с причиной. Верни окончательный результат, needs_check=false и check_analogs=false. '
+                    'В строку добавь проверенное summary со стадией и evidence_url с адресом проверенной '
+                    'страницы. Не меняй ID или исходный заголовок.',
+                    {"requested": [row], "event_types": allowed, "check": reason, "previous": item},
+                    search=True, operation="повторная проверка фактов и российских аналогов")
+                resolved = index_rows(retry["rows"], [row])[key]
+                if resolved.get("needs_check") or resolved.get("check_analogs"):
+                    raise ValueError("Повторная проверка не дала итогового решения")
+                if resolved.get("relevant") and (not source or item.get("check_analogs")):
+                    url = resolved.get("evidence_url")
+                    if not url or url not in retry["visited"]:
+                        resolved.update(relevant=False, priority=None, is_original=False,
+                            relevance_reason="При повторном поиске не подтверждён источник для проверки условия: " + reason[:3700])
+                    elif url not in resolved["relevance_reason"]:
+                        resolved["relevance_reason"] += " " + url
+                if resolved.get("summary"):
+                    row["summary"] = summaries[key]["summary"] = resolved["summary"]
+                item = resolved
+            validate_decision(item, allowed)
+            decisions[key] = item
+        print(f"Проверена релевантность: {len(decisions)} из {len(facts)}.", flush=True)
+    return decisions
+
+
 def review(editor, day):
     pending = registry("pending", day)
     archive = registry("archive", day) if pending else []
@@ -365,11 +452,7 @@ def review(editor, day):
                 group[number - 1] = dict(row, news_id=key)
         source_data = []
         for row in pending:
-            try:
-                original = evidence(row["source_url"])
-            except (OSError, ValueError):
-                original = ""
-            source_data.append(dict(row, source_text=original))
+            source_data.append(dict(row, source_text=read_evidence(row["source_url"])))
         summaries = {}
         for start in range(0, len(source_data), 8):
             batch = source_data[start:start + 8]
@@ -380,26 +463,14 @@ def review(editor, day):
             print(f"Проверены описания: {len(summaries)} из {len(pending)}.", flush=True)
         facts = [dict(r, summary=summaries[r["news_id"]]["summary"], source_excerpt=r["source_text"][:3500])
                  for r in source_data]
-        decisions = {}
         next_date = review_date(day)
-        for start in range(0, len(facts), 12):
-            batch = facts[start:start + 12]
-            decisions.update(review_batch(editor, "news-qualification", "оценка релевантности",
-                'Верни {"rows":[{"news_id":"…","country":"…","companies":"…","category":"…",'
-                '"event_type":"…","source_type":"…","is_original":false,"relevant":true,"reason":"…"}]}. '
-                "is_original=true только для проверенной собственной публикации о событии. Рубрика "
-                "«Пресс-релизы» на стороннем сайте и ссылка СМИ на пресс-службу указывают на пересказ. "
-                "Выполни шаг 1. Оцени соответствие каждого кандидата тематическим и содержательным критериям. "
-                "Релевантные пересказы передай на группировку, где будут определены повторы.",
-                batch, field="requested"))
-            print(f"Проверена релевантность: {len(decisions)} из {len(facts)}.", flush=True)
+        decisions = qualify(editor, facts, database_ids, summaries, day)
         mentions = []
         for row in facts:
             key = row["news_id"]
             item = decisions[key]
-            if type(item["relevant"]) is not bool or type(item.get("is_original")) is not bool:
-                raise ValueError("Недействительное решение квалификации")
             item["main_id"] = key
+            item["source_selection_reason"] = None
             if item["relevant"]:
                 mentions.append({**{k: row.get(k) for k in ("news_id", "source_url", "published_at", "title", "summary")},
                                  "companies": item["companies"], "source_type": item["source_type"],
@@ -413,7 +484,7 @@ def review(editor, day):
             main, reason = assignments[key]
             if row["is_original"] and reason == "Единственный источник":
                 reason = "Первичная публикация автора сообщения"
-            decisions[key].update(main_id=main, reason=reason)
+            decisions[key].update(main_id=main, source_selection_reason=reason)
             if key == main:
                 primary.append(row)
             else:
@@ -470,21 +541,26 @@ def review(editor, day):
                     database_ids[target] = db_id
                     local_ids[db_id] = target
                 decisions[target] = dict(decisions[key], main_id=target, source_type=source_type,
-                                         is_original=True, reason=reason)
+                                         is_original=True, source_selection_reason=reason)
                 summaries[target] = {"summary": page["summary"]}
                 promoted[key] = (target, reason)
         for item in decisions.values():
-            if item["main_id"] in previous:
-                item["main_id"] = previous[item["main_id"]]
-                item["reason"] = "То же событие уже учтено в архиве"
-            elif item["main_id"] in promoted:
-                item["main_id"], item["reason"] = promoted[item["main_id"]]
-            elif item["main_id"] in reasons:
-                item["reason"] = (reasons[item["main_id"]] + ". " + item["reason"])[:4000]
+            if not item["relevant"]:
+                continue
+            main = item["main_id"]
+            if main in previous:
+                item["main_id"] = previous[main]
+                item["source_selection_reason"] = "То же событие уже учтено в архиве"
+            elif main in promoted:
+                item["main_id"], item["source_selection_reason"] = promoted[main]
+            elif main in reasons:
+                item["source_selection_reason"] = (reasons[main] + ". " + item["source_selection_reason"])[:4000]
         # Save canonical records first so interrupted retries can use them as archive references.
         for key, item in sorted(decisions.items(), key=lambda pair: pair[1]["main_id"] != pair[0]):
-            worker("decision", day=day, row=dict(item, news_id=database_ids[key], main_id=database_ids[item["main_id"]],
-                                                 review_date=next_date, summary=summaries[key]["summary"]))
+            saved = worker("decision", day=day, row=dict(item, news_id=database_ids[key],
+                           main_id=database_ids[item["main_id"]], review_date=next_date, summary=summaries[key]["summary"]))
+            if not saved["changed"]:
+                raise ValueError("Решение не записано. Обновите очередь квалификации.")
     today = datetime.now(MSK)
     if today.time() >= REVIEW_CUTOFF:
         print("Время экспертного отбора истекло.", flush=True)
@@ -495,8 +571,24 @@ def review(editor, day):
     for row in cards:
         if datetime.now(MSK).time() >= REVIEW_CUTOFF:
             raise ValueError("Время экспертного отбора истекло до завершения очереди")
-        card = editor.ask("news-review-card", 'Верни {"headline":"заголовок карточки"} для переданной новости.', row,
-                          operation="подготовка карточки эксперту")
+        if not valid_priority(row.get("priority")):
+            failed.append(row["news_id"])
+            continue
+        card = editor.ask("news-review-card",
+            'Верни {"headline":"заголовок"} или {"headline":"заголовок\\nодно короткое пояснение"}. '
+            'Стадию укажи в первой строке. Вторую добавь только при существенном условии. Без ссылок, '
+            'разметки и служебных сведений. При неподтверждённом событии верни {"blocked":true}.', row,
+            operation="подготовка карточки эксперту")
+        if card.get("blocked"):
+            source = read_evidence(row["source_url"])
+            if source:
+                card = editor.ask("news-review-card",
+                    'Сверь событие и стадию с первоисточником. При подтверждении верни {"headline":"…"} '
+                    'по правилам карточки, иначе {"blocked":true}.', dict(row, source_text=source),
+                    operation="сверка спорной карточки")
+        if card.get("blocked") or not card.get("headline"):
+            failed.append(row["news_id"])
+            continue
         try:
             send_review_card(today.date().isoformat(), row["news_id"], card["headline"])
         except HTTPError as exc:
@@ -529,7 +621,9 @@ def inspect_attachments(posts, rows):
                     url = attachment["file_url"]
                     if url in available:
                         continue
-                    item = materials[url]
+                    item = materials.get(url)
+                    if not item:
+                        raise ValueError("Неизвестное вложение для указанного ID")
                     try:
                         data, _ = download(url)
                     except (OSError,ValueError):
@@ -549,27 +643,77 @@ def inspect_attachments(posts, rows):
     return media, available
 
 
+def publication_groups(posts, topics, rows, feature):
+    """Partition ordered, indivisible sections by story count within Telegram's limits."""
+    sections = [s for post in posts for s in post["sections"]]
+    if (not sections or any(not p["sections"] for p in posts) or
+            len({s["topic"] for s in sections}) != len(sections) or
+            any(s["topic"] not in topics or not s["stories"] for s in sections)):
+        raise ValueError("Пустая, неизвестная или повторная рубрика")
+    if feature and (len(sections) != 1 or len(rows) != 1):
+        raise ValueError("Для отдельного поста нужна одна новость и одна рубрика")
+    sections.sort(key=lambda s: topics[s["topic"]])
+    n = len(sections)
+    sizes = []
+    for section in sections:
+        pieces = [section["topic"]]
+        for story in section["stories"]:
+            pieces.extend(["🔹 " + story["headline"].removeprefix("🔹").strip(),
+                           story["body"], rows[story["news_id"]]["short_url"]])
+        sizes.append(len("\n\n".join(pieces).encode("utf-16-le")) // 2)
+    # Prefer the fewest feasible posts, then minimize variance for this count.
+    best = {0: (0, 0, [])}
+    for end in range(1, n + 1):
+        for start in range(max(0, end - 4), end if n == 1 else end - 1):
+            if start not in best:
+                continue
+            group = sections[start:end]
+            count = sum(len(s["stories"]) for s in group)
+            if count > 90 or sum(sizes[start:end]) + 2 * (len(group) - 1) > 4096:
+                continue
+            k, cost, plan = best[start]
+            rank = k + 1, cost + count ** 2
+            if end not in best or rank < best[end][:2]:
+                best[end] = (*rank, plan + [group])
+    if n not in best:
+        raise ValueError("Рубрики не помещаются в допустимое число знаков без потери новостей")
+    return best[n][2]
+
+
 def prepare_publications(editor, rows):
     prepared = []
     order = editor.rules.documents[editor.rules.library / "Порядок отправки постов.md"]
     weights = {int(k): int(v) for k,v in re.findall(r"Новость из (\d+) приоритета\s*=\s*(\d+)", order)}
     if set(weights) != {1,2,3,4}:
         raise ValueError("В справочнике порядка отправки нужны веса четырёх приоритетов")
-    topics = set(re.findall(r"(?m)^\d+\.\s+(.+)",editor.rules.documents[editor.rules.library / "Темы для дайджеста.md"]))
+    names = re.findall(r"(?m)^(\d+)\.[ \t]+([^\r\n]+)", editor.rules.documents[editor.rules.library / "Темы для дайджеста.md"])
+    topics = {name.strip(): int(number) for number, name in names}
+    if len(topics) != 16 or set(topics.values()) != set(range(1, 17)):
+        raise ValueError("Проверьте нумерацию рубрик")
+    if len({r["news_id"] for r in rows}) != len(rows):
+        raise ValueError("Повторный ID в выпуске")
     for stage, rating in [("news-feature-post", "Очень интересно"), ("news-digest", "Интересно")]:
         selected = [r for r in rows if r["rating"] == rating]
         if not selected:
             continue
+        for row in selected:
+            if not valid_priority(row.get("priority")):
+                raise ValueError("Не определён приоритет в D1: " + row["news_id"])
+            if not re.fullmatch(r"https://clck\.ru/[A-Za-z0-9]+", row.get("short_url") or ""):
+                raise ValueError("Не подтверждена короткая ссылка: " + row["news_id"])
         groups = [[r] for r in selected] if stage == "news-feature-post" else [selected]
         for group in groups:
             task = ('Верни {"posts":[{"sections":[{"topic":"название рубрики","stories":'
                     '[{"news_id":"…","headline":"…","body":"…","priority":1,"corrected_summary":null,"attachments":'
                     '[{"file_url":"…","caption":"…"}]}]}]}]}. Включи каждый переданный ID ровно один раз. '
-                    'priority — номер приоритета из п. 1.2. При фактической ошибке в реестре верни исправленное '
+                    'Скопируй priority из записи без пересчёта. При фактической ошибке в реестре верни исправленное '
                     'краткое описание в corrected_summary. Поля содержат простой текст. Уложи весь пост в 4096 знаков '
                     'Telegram, подпись к вложению в 1024. Подбери только материалы из переданной записи. '
-                    'Расположи темы и посты в порядке отправки. Проверь факты по source_text.')
+                    'Группируй новости по неповторяющимся рубрикам в порядке номеров. Очерёдность рассчитает программа. Проверь факты по source_text.')
             draft = editor.ask(stage, task, group, operation="подготовка текста публикации")
+            if draft.get("blocked"):
+                raise ValueError("Не подтверждён основной факт публикации")
+            index_rows([s for p in draft["posts"] for section in p["sections"] for s in section["stories"]], group)
             media, available = inspect_attachments(draft["posts"],group)
             checked = editor.ask(stage, task + ' Проведи финальную проверку по этапу 5. '
                                  'Сверь вложения по переданным файлам. Используй только проверенные вложения '
@@ -581,47 +725,49 @@ def prepare_publications(editor, rows):
                 raise ValueError("Проверка фактов заблокировала публикацию")
             index_rows([s for p in checked["posts"] for section in p["sections"] for s in section["stories"]], group)
             by_id = {r["news_id"]: r for r in group}
-            topics_used = set()
-            for post in checked["posts"]:
-                sections = post["sections"]
-                if not sections or len(sections) > 4:
-                    raise ValueError("Неверное количество рубрик")
+            feature = stage == "news-feature-post"
+            for sections in publication_groups(checked["posts"], topics, by_id, feature):
                 lines, ids, attachments, corrections = [], [], [], {}
-                weight = 0
+                priorities = []
                 for section in sections:
-                    topic = section["topic"].strip()
-                    if topic not in topics or topic in topics_used or not section["stories"]:
-                        raise ValueError("Повтор или пустая рубрика")
-                    topics_used.add(topic)
+                    topic = section["topic"]
                     lines.append("<b><u>" + escape(topic) + "</u></b>")
                     for story in section["stories"]:
                         row = by_id[story["news_id"]]
                         if not story["headline"].strip() or not story["body"].strip():
                             raise ValueError("Пустой текст новости")
                         ids.append(row["news_id"])
-                        weight += weights[story["priority"]]
+                        # Only D1 may assign a priority. The model's echo cannot change the queue.
+                        priorities.append(row["priority"])
+                        if any(row["short_url"] in story[k] for k in ("headline", "body")):
+                            raise ValueError("Дублирование ссылки в тексте новости")
                         if story.get("corrected_summary"):
-                            if len(story["corrected_summary"]) > 4000:
+                            if not story["corrected_summary"].strip() or len(story["corrected_summary"].encode("utf-16-le")) > 8000:
                                 raise ValueError("Исправленное описание слишком длинное")
                             corrections[row["news_id"]] = story["corrected_summary"]
                         lines += ["<b>🔹 " + escape(story["headline"].removeprefix("🔹").strip()) + "</b>",
                                   escape(story["body"]), escape(row["short_url"])]
                         materials = {m["file_url"]: m for m in row["materials"] if m["file_url"]}
                         for a in story["attachments"]:
-                            m = materials[a["file_url"]]
+                            m = materials.get(a["file_url"])
+                            if not m or (row.get("source_url") and m.get("source_url") != row["source_url"] and m["kind"] == "image"):
+                                raise ValueError("Вложение не относится к исходной публикации")
                             if m["file_url"] not in available:
                                 raise ValueError("В посте непроверенное вложение")
                             if not a["caption"].strip() or len(a["caption"].encode("utf-16-le")) > 2048:
                                 raise ValueError("Проверьте подпись к вложению")
                             if not any(x["file_url"] == m["file_url"] for x in attachments):
-                                attachments.append(dict(file_url=m["file_url"], kind=m["kind"], caption=a["caption"]))
+                                attachments.append(dict(news_id=row["news_id"], file_url=m["file_url"], kind=m["kind"], caption=a["caption"]))
                 html = "\n\n".join(lines)
                 visible = unescape(re.sub(r"</?(b|u)>", "", html))
                 if len(visible.encode("utf-16-le")) > 8192 or len(ids) > 90:
                     raise ValueError("Готовый пост превышает лимит Telegram")
-                prepared.append(dict(ids=ids, html=html, attachments=attachments,
-                                     corrections=corrections, rating=rating, weight=weight))
-    return sorted(prepared, key=lambda p: (p["rating"] == "Интересно", -p["weight"]))
+                weight = sum(weights[p] for p in priorities)
+                rank = ((0, priorities[0], topics[sections[0]["topic"]]) if feature else
+                        (1, -weight, *(-priorities.count(p) for p in (1, 2, 3))))
+                prepared.append((rank, dict(ids=ids, html=html, attachments=attachments,
+                                            corrections=corrections, rating=rating, weight=weight)))
+    return [post for _, post in sorted(prepared, key=lambda pair: pair[0])]
 
 
 def prepare_plan(editor, day):

@@ -72,7 +72,8 @@ class EventGroupTests(unittest.TestCase):
                 return {"rows": [dict(news_id=r["news_id"], summary="Планы банка") for r in data]}
             if "requested" in data:
                 return {"rows": [dict(news_id=r["news_id"], relevant=True, companies="ВТБ", source_type="СМИ",
-                                      category="ИИ", is_original=False) for r in data["requested"]]}
+                                      category="ИИ", is_original=False, priority=2,
+                                      event_type="Стратегия, планы и анонсы", relevance_reason="Планы развития сервиса") for r in data["requested"]]}
             if "mentions" in data:
                 return {"singles": [], "groups": [dict(main="n1", others=["n2"], reason="Более полное сообщение")]}
             if "events" in data:
@@ -84,6 +85,7 @@ class EventGroupTests(unittest.TestCase):
                         reason="Выступление представителя банка опубликовано самим ВТБ")
 
         editor = Mock()
+        editor.rules.event_types.return_value = ["Стратегия, планы и анонсы"]
         editor.ask.side_effect = answer
         with patch.object(edition, "evidence", return_value="Планы ВТБ"), patch.object(edition, "article", return_value=page), \
                 patch.object(edition, "registry", side_effect=[rows, [], [official_row], []]), \
@@ -94,6 +96,8 @@ class EventGroupTests(unittest.TestCase):
         written = [c.kwargs["row"] for c in worker.call_args_list]
         self.assertEqual([r["news_id"] for r in written], ["db-official", "db-0", "db-1"])
         self.assertTrue(all(r["main_id"] == "db-official" for r in written))
+        self.assertTrue(all(r["priority"] == 2 and r["relevance_reason"] == "Планы развития сервиса" for r in written))
+        self.assertTrue(all("ВТБ" in r["source_selection_reason"] for r in written))
         self.assertEqual(written[0]["summary"], "Подтверждённые планы ВТБ")
 
     def test_single_reprint_unverified_original_remains_a_fallback(self):
@@ -136,7 +140,8 @@ class EventGroupTests(unittest.TestCase):
                 return {"rows": [dict(news_id=r["news_id"], summary=r["title"]) for r in data]}
             if "requested" in data:
                 return {"rows": [dict(news_id=r["news_id"], relevant=True, companies="участник", source_type="СМИ",
-                                      category="событие", is_original=False)
+                                      category="событие", is_original=False, priority=2,
+                                      event_type="Стратегия, планы и анонсы", relevance_reason="Планы развития сервиса")
                                  for r in data["requested"]]}
             if "events" in data:
                 return {"rows": [dict(news_id=r["news_id"], url=None) for r in data["events"]], "visited": set()}
@@ -146,8 +151,9 @@ class EventGroupTests(unittest.TestCase):
                 dict(main=ids[i+17], others=[ids[i]], reason="Первоисточник") for i in range(15)]}
 
         editor = Mock()
+        editor.rules.event_types.return_value = ["Стратегия, планы и анонсы"]
         editor.ask.side_effect = answer
-        with patch.object(edition, "evidence", return_value=""), patch.object(edition, "review_date", return_value="2026-12-14"), \
+        with patch.object(edition, "evidence", return_value="Текст публикации"), patch.object(edition, "review_date", return_value="2026-12-14"), \
                 patch.object(edition, "registry", side_effect=[rows, [], []]), patch.object(edition, "worker") as worker:
             edition.review(editor, "2026-12-14")
         written = [c.kwargs["row"] for c in worker.call_args_list if c.args == ("decision",)]

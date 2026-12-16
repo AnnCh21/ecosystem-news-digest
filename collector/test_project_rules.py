@@ -66,7 +66,8 @@ class RulesTests(unittest.TestCase):
                 return {"rows": [dict(news_id=r["news_id"], summary=r["news_id"]) for r in data]}
             if "requested" in data:
                 return {"rows": [dict(news_id=r["news_id"], companies="C", source_type="СМИ", relevant=True,
-                                      category="банк", is_original=False)
+                                      category="банк", is_original=False, priority=2,
+                                      event_type="Стратегия, планы и анонсы", relevance_reason="Планы развития сервиса")
                                  for r in data["requested"]]}
             if "mentions" in data:
                 return {"singles": [], "groups": [{"main": "n2", "others": ["n1"], "reason": "Первоисточник"}]}
@@ -266,7 +267,7 @@ class RulesTests(unittest.TestCase):
             ids = [r["news_id"] for r in rows]
             return {"posts":[{"sections":[{"topic":"Телеком-операторы и MVNO","stories":[
                 {"news_id":key,"headline":"Заголовок","body":"Описание","priority":4,"attachments":[]} for key in ids]}]}]}
-        data = [dict(news_id=str(i),rating=rating,short_url="https://clck.ru/example",materials=[])
+        data = [dict(news_id=str(i),rating=rating,priority=4,short_url="https://clck.ru/example",materials=[])
                 for i,rating in enumerate(["Интересно","Очень интересно","Неинтересно"])]
         with patch.object(editor,"ask",side_effect=generate):
             posts = edition.prepare_publications(editor,data)

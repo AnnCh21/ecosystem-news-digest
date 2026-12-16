@@ -241,13 +241,40 @@ async function collectedNewsId(source) {
   return "pub-" + Array.from(new Uint8Array(digest).slice(0, 16), n => n.toString(16).padStart(2, "0")).join("");
 }
 
-async function ensurePublishedAt(db) {
+const validPriority = value => Number.isInteger(value) && value >= 1 && value <= 4;
+const qualified = "n.relevance_check='🟢' AND n.duplicate_check='Основное упоминание' AND n.archive_check='New'";
+const pending = "n.archive_check IS NULL AND n.rating IS NULL AND (NULLIF(TRIM(n.relevance_check),'') IS NULL OR n.relevance_check='Требуется проверка')";
+const schemaReady = new WeakMap();
+
+async function ensureSchema(db) {
+  // Keep a single initialization per binding. Retry after transient D1 errors.
+  if (!schemaReady.has(db)) schemaReady.set(db, migrate(db).catch(error => {
+    schemaReady.delete(db);
+    throw error;
+  }));
+  return schemaReady.get(db);
+}
+
+async function migrate(db) {
   const info = await db.prepare("PRAGMA table_info(news)").all();
-  if (!info.results.some(column => column.name === "published_at")) {
-    try { await db.prepare("ALTER TABLE news ADD COLUMN published_at TEXT").run(); }
-    catch (error) { if (!/duplicate column name.*published_at/i.test(error.message)) throw error; }
+  const columns = new Set(info.results.map(c => c.name));
+  for (const [name, definition] of [
+    ["published_at", "TEXT"],
+    ["priority", "INTEGER CHECK (priority BETWEEN 1 AND 4 AND typeof(priority) = 'integer' OR priority IS NULL)"],
+    ["relevance_reason", "TEXT"],
+  ]) {
+    if (columns.has(name)) continue;
+    try { await db.prepare("ALTER TABLE news ADD COLUMN " + name + " " + definition).run(); }
+    catch (error) { if (!/duplicate column name/i.test(error.message)) throw error; }
   }
   await db.prepare("CREATE INDEX IF NOT EXISTS news_source_url ON news(source_url)").run();
+  await db.prepare(`CREATE VIEW IF NOT EXISTS qualification_queue AS
+SELECT n.* FROM news n LEFT JOIN delivery_log l USING(news_id)
+WHERE n.archive_check IS NULL AND n.rating IS NULL
+AND (NULLIF(TRIM(n.relevance_check),'') IS NULL OR n.relevance_check='Требуется проверка')
+AND l.review_message_id IS NULL AND l.final_message_id IS NULL
+AND TRIM(n.news_id)<>'' AND TRIM(n.search_date)<>'' AND TRIM(n.source_url)<>''
+AND TRIM(n.title)<>'' AND TRIM(n.summary)<>''`).run();
 }
 
 async function collectNews(request, env) {
@@ -285,7 +312,7 @@ async function collectNews(request, env) {
         .bind(m.kind, m.title || row.title, m.file_url, row.source_url, m.kind, m.file_url));
     }
   }
-  await ensurePublishedAt(env.DB);
+  await ensureSchema(env.DB);
   const result = statements.length ? await env.DB.batch(statements) : [];
   let inserted = 0, materials = 0;
   for (const [index, entry] of result.entries()) {
@@ -296,7 +323,13 @@ async function collectNews(request, env) {
 }
 
 // Dispatch accepts one manually selected publication. Telegram and D1 secrets stay in this Worker.
-async function dispatchReview(request, env) {
+function validHeadline(value) {
+  return typeof value === "string" && value.length <= 500 && value.split("\n").length <= 2 &&
+    value.split("\n").every(line => line.trim() === line && line.length) &&
+    !/\r|https?:\/\/|<\/?(?:b|i|u)>|\*\*|\p{Extended_Pictographic}/iu.test(value);
+}
+
+async function dispatchReview(request, env, automatic = false) {
   if ((env.REVIEW_DISPATCH_KEY || "").length < 32) return reply("Настройте секрет REVIEW_DISPATCH_KEY.", 503);
   if (request.headers.get("Authorization") !== "Bearer " + env.REVIEW_DISPATCH_KEY) return reply("Forbidden", 403);
   const input = await request.json().catch(() => null);
@@ -308,10 +341,12 @@ async function dispatchReview(request, env) {
   try { url = new URL(source); } catch { return reply("Проверьте URL исходной публикации.", 400); }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
     return reply("Нужна открытая ссылка на исходную публикацию.", 400);
-  if (source.length > 2048 || title.length > 500 || summary.length > 4000 || companies.length > 500 || category.length > 500)
+  if (!validHeadline(input.headline ?? title)) return reply("Нужен заголовок и не более одной строки пояснения.",400);
+  if (source.length > 2048 || title.length > 1500 || summary.length > 4000 || companies.length > 1500 || category.length > 1500)
     return reply("Слишком длинное поле карточки.", 400);
 
   const db = env.DB;
+  await ensureSchema(db);
   const matches = await db.prepare("SELECT news_id FROM news WHERE source_url = ? LIMIT 2").bind(source).all();
   if (matches.results.length > 1) return reply("В реестре несколько новостей с этим URL. Проверьте дубли.", 409);
   const newsId = matches.results[0]?.news_id ?? await collectedNewsId(source);
@@ -326,20 +361,23 @@ async function dispatchReview(request, env) {
   if (me.username?.toLowerCase() !== botUsername.toLowerCase() || hook.url !== new URL("/telegram", request.url).href)
     return reply("Проверьте рабочего бота и подключение webhook для этого Worker.", 409);
 
-  const searchDate = day.slice(8) + "." + day.slice(5, 7) + "." + day.slice(2, 4);
-  await db.prepare(`INSERT INTO news
-    (news_id,search_date,source_url,title,summary,companies,category,archive_check,source_selection_reason,review_date)
-    VALUES (?,?,?,?,?,?,?,'New','Ручной отбор',?) ON CONFLICT(news_id) DO NOTHING`)
-    .bind(newsId, searchDate, source, title, summary, companies, category, day).run();
-  // An explicit manual selection may promote a collected, still unreviewed candidate.
-  if (newsId.startsWith("pub-")) {
-    await db.prepare(`UPDATE news SET companies=?, category=?, archive_check='New', source_selection_reason='Ручной отбор', review_date=?
-      WHERE news_id=? AND source_url=? AND archive_check IS NULL AND review_date IS NULL AND rating IS NULL
-      AND relevance_check IS NULL AND duplicate_check IS NULL`).bind(companies, category, day, newsId, source).run();
+  if (!automatic && validPriority(input.priority) && typeof input.relevance_reason === "string"
+      && input.relevance_reason.trim() && input.relevance_reason.length <= 4000) {
+    const searchDate = day.slice(8) + "." + day.slice(5, 7) + "." + day.slice(2, 4);
+    // Only an explicit manual qualification can create a new row through the manual workflow.
+    await db.prepare("INSERT OR IGNORE INTO news (news_id,search_date,source_url,title,summary,companies,category,"
+      + "archive_check,source_selection_reason,review_date,relevance_check,duplicate_check,priority,relevance_reason) "
+      + "VALUES (?,?,?,?,?,?,?,'New','Ручной отбор',?,'🟢','Основное упоминание',?,?)")
+      .bind(newsId,searchDate,source,title,summary,companies,category,day,input.priority,input.relevance_reason).run();
+    await db.prepare("UPDATE news AS n SET companies=?,category=?,archive_check='New',source_selection_reason='Ручной отбор',"
+      + "review_date=?,relevance_check='🟢',duplicate_check='Основное упоминание',priority=?,relevance_reason=? "
+      + "WHERE n.news_id=? AND n.source_url=? AND n.review_date IS NULL AND n.relevance_check IS NULL AND "
+      + pending + " AND n.duplicate_check IS NULL")
+      .bind(companies,category,day,input.priority,input.relevance_reason,newsId,source).run();
   }
-  const row = await db.prepare("SELECT * FROM news WHERE news_id = ?").bind(newsId).first();
-  if (row.source_url !== source || row.archive_check !== "New" || row.review_date !== day || row.rating !== null)
-    return reply("Эта запись уже есть в реестре и не ожидает сегодняшнего отбора.", 409);
+  const row = await db.prepare("SELECT * FROM news n WHERE news_id=? AND " + qualified).bind(newsId).first();
+  if (!row || row.source_url !== source || row.review_date !== day || row.rating !== null || !validPriority(row.priority))
+    return reply("Запись не прошла квалификацию или не ожидает сегодняшнего отбора.", 409);
   const list = value => (value || "").split("/").map(s => s.trim()).filter(Boolean).join(", ");
   const html = value => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   const text = html(input.headline || row.title) + "\n" + html(row.source_url) +
@@ -386,7 +424,7 @@ async function dispatchReview(request, env) {
 }
 
 const isoSearchDate = "('20'||substr(n.search_date,7,2)||'-'||substr(n.search_date,4,2)||'-'||substr(n.search_date,1,2))";
-const finalEligible = "n.review_date=? AND n.archive_check='New' AND n.rating IN ('Интересно','Очень интересно') AND l.final_message_id IS NULL";
+const finalEligible = qualified + " AND n.review_date=? AND n.rating IN ('Интересно','Очень интересно') AND l.final_message_id IS NULL";
 
 async function edition(request, env) {
   if ((env.REVIEW_DISPATCH_KEY || "").length < 32 ||
@@ -401,24 +439,38 @@ async function edition(request, env) {
   const canPublish = day < today || (day === today && localTime >= publicationTime);
   if (!["materials", "short"].includes(action) && (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > today))
     return reply("Проверьте дату выпуска.", 400);
+  await ensureSchema(db);
   if (action === "queue") {
     const conditions = {
-      pending: isoSearchDate + "=? AND n.archive_check IS NULL AND n.rating IS NULL AND l.review_message_id IS NULL",
+      pending: isoSearchDate + "=?",
       archive: isoSearchDate + "<=? AND n.archive_check='New'",
-      cards: "n.review_date=? AND n.archive_check='New' AND n.rating IS NULL AND l.review_message_id IS NULL",
+      cards: qualified + " AND n.review_date=? AND n.rating IS NULL AND l.review_message_id IS NULL AND l.final_message_id IS NULL",
       final: finalEligible,
     };
     if (!Object.hasOwn(conditions, input.queue)) return reply("Неизвестная очередь.", 400);
     if (input.queue === "final" && !closed) return reply("Отбор ещё открыт.", 409);
     const fields = input.queue === "archive" ? "n.news_id,n.source_url,n.title,n.companies,n.summary" : "n.*";
-    const {results} = await db.prepare("SELECT " + fields + " FROM news n LEFT JOIN delivery_log l USING(news_id) WHERE "
+    const from = input.queue === "pending" ? "qualification_queue n" : "news n LEFT JOIN delivery_log l USING(news_id)";
+    const {results} = await db.prepare("SELECT " + fields + " FROM " + from + " WHERE "
       + conditions[input.queue] + " AND n.news_id>? ORDER BY n.news_id LIMIT 100").bind(day, input.after || "").all();
-    return Response.json({rows: results});
+    return Response.json({rows: results, qualification_version: 2});
+  }
+  if (action === "recheck") {
+    if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 4000)
+      return reply("Укажите причину повторной проверки.",400);
+    const result = await db.prepare("UPDATE news AS n SET relevance_check='Требуется проверка',relevance_reason=?,priority=NULL "
+      + "WHERE n.news_id=? AND " + isoSearchDate + "=? AND " + pending
+      + " AND NOT EXISTS (SELECT 1 FROM delivery_log WHERE news_id=n.news_id AND (review_message_id IS NOT NULL OR final_message_id IS NOT NULL))")
+      .bind(input.reason,id,day).run();
+    return Response.json({changed:result.meta.changes});
   }
   if (action === "decision") {
     const r = input.row;
-    const fields = ["news_id","country","companies","category","event_type","source_type","summary","reason","main_id"];
+    const fields = ["news_id","country","companies","category","event_type","source_type","summary","relevance_reason","main_id"];
     if (!r || fields.some(k => typeof r[k] !== "string" || r[k].length > 4000) ||
+        !r.relevance_reason.trim() || !r.summary.trim() || (r.priority != null && !validPriority(r.priority)) ||
+        (r.relevant && (!validPriority(r.priority) || !r.event_type.trim() || !r.companies.trim() || !r.category.trim() ||
+          typeof r.source_selection_reason !== "string" || !r.source_selection_reason.trim() || r.source_selection_reason.length > 4000)) ||
         typeof r.relevant !== "boolean" || !/^\d{4}-\d{2}-\d{2}$/.test(r.review_date) || r.review_date < day)
       return reply("Неверные поля решения.", 400);
     const primary = r.main_id === r.news_id;
@@ -426,10 +478,11 @@ async function edition(request, env) {
     const isNew = primary && r.relevant;
     const [changed] = await db.batch([
       db.prepare("UPDATE news AS n SET country=?,companies=?,category=?,event_type=?,source_type=?,summary=?,"
-        + "relevance_check=?,source_selection_reason=?,duplicate_check=?,archive_check=?,review_date=? WHERE n.news_id=? AND "
-        + isoSearchDate + "=? AND n.archive_check IS NULL AND n.rating IS NULL AND NOT EXISTS "
-        + "(SELECT 1 FROM delivery_log WHERE news_id=n.news_id AND review_message_id IS NOT NULL)")
-        .bind(r.country,r.companies,r.category,r.event_type,r.source_type,r.summary,r.relevant?"🟢":"🔴",r.reason,
+        + "relevance_check=?,relevance_reason=?,priority=?,source_selection_reason=?,duplicate_check=?,archive_check=?,review_date=? WHERE n.news_id=? AND "
+        + isoSearchDate + "=? AND " + pending + " AND NOT EXISTS "
+        + "(SELECT 1 FROM delivery_log WHERE news_id=n.news_id AND (review_message_id IS NOT NULL OR final_message_id IS NOT NULL))")
+        .bind(r.country,r.companies,r.category,r.event_type,r.source_type,r.summary,r.relevant?"🟢":"🔴",
+          r.relevance_reason,r.priority ?? null,r.relevant?r.source_selection_reason:null,
           r.relevant?(primary?"Основное упоминание":duplicate):null, isNew?"New":(r.relevant?duplicate:"Отклонено"),
           isNew?r.review_date:null,r.news_id,day),
       db.prepare("INSERT OR IGNORE INTO delivery_log(news_id) SELECT news_id FROM news WHERE news_id=? AND archive_check='New'").bind(r.news_id),
@@ -437,12 +490,12 @@ async function edition(request, env) {
     return Response.json({changed: changed.meta.changes});
   }
   if (action === "card") {
-    if (day !== today || closed || typeof input.headline !== "string" || !input.headline.trim() || input.headline.length > 500)
+    if (day !== today || closed || !validHeadline(input.headline))
       return reply("Неверное время или заголовок карточки.", 409);
-    const row = await db.prepare("SELECT * FROM news WHERE news_id=? AND review_date=? AND archive_check='New'").bind(id,day).first();
-    if (!row) return reply("Карточка отсутствует.", 409);
+    const row = await db.prepare("SELECT * FROM news n WHERE news_id=? AND review_date=? AND n.rating IS NULL AND " + qualified).bind(id,day).first();
+    if (!validPriority(row?.priority)) return reply("Проверьте квалификацию и приоритет карточки.", 409);
     const result = await dispatchReview(new Request(request.url, {method:"POST",headers:request.headers,
-      body:JSON.stringify({...row,headline:input.headline})}),env);
+      body:JSON.stringify({...row,headline:input.headline})}),env,true);
     return result.ok ? Response.json({ok:true}) : result;
   }
   if (action === "close" && closed) {
@@ -454,7 +507,7 @@ async function edition(request, env) {
     return Response.json({rows:results});
   }
   if (action === "short" && /^https:\/\/clck\.ru\/[A-Za-z0-9]+$/.test(input.url)) {
-    const row = await db.prepare("SELECT review_date FROM news WHERE news_id=?").bind(id).first();
+    const row = await db.prepare("SELECT review_date FROM news n WHERE news_id=? AND " + qualified).bind(id).first();
     if (!row?.review_date || row.review_date > today || (row.review_date === today && localTime < reviewCutoff))
       return reply("Ссылка доступна после закрытия отбора.", 409);
     const [_, found] = await db.batch([
@@ -466,8 +519,15 @@ async function edition(request, env) {
     await db.prepare("CREATE TABLE IF NOT EXISTS edition_plans (day TEXT PRIMARY KEY, posts TEXT NOT NULL)").run();
     if (Array.isArray(input.posts)) {
       const keys = input.posts.flatMap(p => p.ids);
-      if (!keys.length || new Set(keys).size !== keys.length || input.posts.some(p => !p.html || p.html.length > 18000))
+      if (!keys.length || new Set(keys).size !== keys.length || input.posts.some(p =>
+        !p.html || p.html.length > 18000 || !p.ids.length || (p.rating === "Очень интересно" && p.ids.length !== 1)))
         return reply("Неверный план выпуска.",400);
+      const eligible = await db.prepare("SELECT n.news_id,n.rating,n.priority FROM news n LEFT JOIN delivery_log l USING(news_id) WHERE "
+        + finalEligible).bind(day).all();
+      const expected = new Map(eligible.results.map(r => [r.news_id,r]));
+      if (keys.length !== expected.size || input.posts.some(p => p.ids.some(id =>
+          !validPriority(expected.get(id)?.priority) || expected.get(id).rating !== p.rating)))
+        return reply("Проверьте состав выпуска, оценки и приоритеты.",409);
       await db.prepare("INSERT OR IGNORE INTO edition_plans(day,posts) VALUES (?,?)")
         .bind(day, JSON.stringify(input.posts)).run();
     }
@@ -478,7 +538,7 @@ async function edition(request, env) {
   if (action === "summary" && canPublish) {
     const stats = await db.prepare("SELECT count(*) news, count(DISTINCT l.final_message_id) posts, "
       + "count(*)-count(l.final_message_id) remaining FROM news n LEFT JOIN delivery_log l USING(news_id) "
-      + "WHERE n.review_date=? AND n.archive_check='New' AND n.rating IN ('Интересно','Очень интересно')").bind(day).first();
+      + "WHERE " + qualified + " AND n.review_date=? AND n.rating IN ('Интересно','Очень интересно')").bind(day).first();
     if (stats.remaining) return reply("Выпуск ещё не завершён.",409);
     await db.prepare("CREATE TABLE IF NOT EXISTS edition_summaries (day TEXT PRIMARY KEY, message_id INTEGER)").run();
     const claim = await db.prepare("INSERT OR IGNORE INTO edition_summaries(day) VALUES (?)").bind(day).run();
@@ -503,7 +563,7 @@ async function edition(request, env) {
 async function publishEdition(env, input) {
   const {day, ids, html, attachments} = input;
   if (!Array.isArray(ids) || !ids.length || ids.length > 90 || ids.length !== new Set(ids).size ||
-      !Array.isArray(attachments) || typeof html !== "string" || !html.trim() ||
+      (input.rating === "Очень интересно" && ids.length !== 1) || !Array.isArray(attachments) || typeof html !== "string" || !html.trim() ||
       html.replace(/<\/?(b|u)>/g,"").replace(/&(amp|lt|gt|quot|#x27);/g,"x").length > 4096)
     return reply("Проверьте состав и длину поста.",400);
   const db = env.DB, slots = ids.map(()=>"?").join(",");
@@ -515,9 +575,9 @@ async function publishEdition(env, input) {
   if (fixes.some(([id, text])=>!ids.includes(id) || typeof text !== "string" || !text.trim() || text.length > 4000))
     return reply("Проверьте исправления кратких описаний.",400);
   for (const file of attachments) {
-    if (!validWebLink(file.file_url) || typeof file.caption !== "string" || file.caption.length > 1024 ||
-        !await db.prepare("SELECT 1 FROM materials WHERE kind=? AND file_url=? AND news_id IN (" + slots + ") LIMIT 1")
-          .bind(file.kind,file.file_url,...ids).first()) return reply("Вложение не подтверждено.",400);
+    if (!ids.includes(file.news_id) || !validWebLink(file.file_url) || typeof file.caption !== "string" || !file.caption.trim() || file.caption.length > 1024 ||
+        !await db.prepare("SELECT 1 FROM materials WHERE kind=? AND file_url=? AND news_id=? LIMIT 1")
+          .bind(file.kind,file.file_url,file.news_id).first()) return reply("Вложение не подтверждено.",400);
   }
   await db.prepare("CREATE TABLE IF NOT EXISTS final_send_locks (news_id TEXT PRIMARY KEY, reservation TEXT NOT NULL)").run();
   const ticket = crypto.randomUUID();

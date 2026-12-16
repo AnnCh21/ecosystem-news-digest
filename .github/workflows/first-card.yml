@@ -24,6 +24,20 @@ on:
         required: true
         type: string
 
+      priority:
+        description: Приоритет подтверждённой основной новости
+        required: true
+        type: choice
+        options: ['1', '2', '3', '4']
+      relevance_reason:
+        description: Факт и основание для включения после проверки по архиву
+        required: true
+        type: string
+      headline:
+        description: Заголовок карточки со стадией события
+        required: true
+        type: string
+
 permissions: {}
 
 jobs:
@@ -47,6 +61,7 @@ jobs:
               sys.exit("Добавьте repository secret REVIEW_DISPATCH_KEY (от 32 символов).")
           with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
               inputs = json.load(event)["inputs"]
+          inputs["priority"] = int(inputs["priority"])
           body = json.dumps(inputs, ensure_ascii=False).encode("utf-8")
           conn = http.client.HTTPSConnection("news-digest-ecosystem-bot.news-digest-ecosystem.workers.dev", timeout=90)
           try:

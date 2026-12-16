@@ -48,15 +48,36 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
     if (address.endsWith("/getWebhookInfo")) return Response.json({ok:true,result:{url:"https://example.org/telegram"}});
     if (address.endsWith("/sendMessage")) {
       sends++;
-      if (sends === 1) assert.match(JSON.parse(options.body).text, /Заголовок карточки/);
+      if (sends === 1) assert.equal(JSON.parse(options.body).text,
+        "Заголовок карточки\nУсловие подписки.\nhttps://example.org/a\n\n<i>Компания: банк</i>\n<i>Направление: платежи</i>");
     }
     return Response.json({ok:true,result:{message_id:77,chat:{id:"-1005741455682"}}});
   });
-  for (const id of ["a","b","c"]) {
+  for (const id of ["a","b","c","d"]) {
     sql.prepare("INSERT INTO news(news_id,search_date,source_url,title,summary) VALUES (?,'10.01.20',?,'title','summary')")
       .run(id,"https://example.org/"+id);
-    await call("decision",{row:{news_id:id,main_id:id,country:"Россия",companies:"банк",category:"платежи",
-      event_type:"запуск",source_type:"СМИ",summary:"новость",reason:"источник",relevant:true,review_date:day}});
+    const row = {news_id:id,main_id:id,country:"Россия",companies:"банк",category:"платежи",
+      event_type:"Запуск нового продукта или сервиса",source_type:"СМИ",summary:"новость",
+      priority:1,relevance_reason:"новая услуга",source_selection_reason:"источник",relevant:true,review_date:day};
+    if (id === "d") {
+      await call("recheck",{news_id:id,reason:"Нужно подтвердить стадию"});
+      assert.equal((await call("queue",{queue:"pending"})).rows[0].relevance_check,"Требуется проверка");
+      assert.ok(!(await call("queue",{queue:"cards"})).rows.some(r=>r.news_id===id));
+      await call("decision",{row:{...row,relevant:false,priority:null,relevance_reason:"Только намерение"}});
+      const rejected = sql.prepare("SELECT * FROM news WHERE news_id='d'").get();
+      assert.equal(rejected.priority,null);
+      assert.equal(rejected.source_selection_reason,null);
+      assert.equal(rejected.relevance_check,"🔴");
+      assert.equal(rejected.review_date,null);
+      continue;
+    }
+    for (const priority of [0,5,null,true,1.5]) await call("decision",{row:{...row,priority}},400);
+    await call("decision",{row});
+    const saved = sql.prepare("SELECT * FROM news WHERE news_id=?").get(id);
+    assert.equal(saved.priority,1);
+    assert.equal(saved.relevance_reason,"новая услуга");
+    assert.equal(saved.source_selection_reason,"источник");
+    assert.equal((await call("recheck",{news_id:id,reason:"Повтор"})).changed,0);
   }
   assert.equal((await call("queue",{queue:"pending"})).rows.length,0);
   let now = Date.parse(day+"T13:29:59Z");
@@ -68,6 +89,9 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
   }
   assert.equal(await collectAt("09:42:00"),200);
   assert.equal(await collectAt("09:42:01"),400);
+  for (const headline of ["Тест\n\nУсловие","Заголовок\nЕщё\nТекст","🔹 Карточка","а".repeat(501)])
+    await call("card",{news_id:"a",headline},409);
+  await call("card",{news_id:"a",headline:"Заголовок карточки\nУсловие подписки."});
   await call("card",{news_id:"a",headline:"Заголовок карточки"});
   await call("card",{news_id:"a",headline:"Заголовок карточки"});
   assert.equal(sends,1);
@@ -85,6 +109,8 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
   assert.equal((await call("short",{news_id:"a",url:"https://clck.ru/test"})).url,"https://clck.ru/test");
   assert.deepEqual((await call("queue",{queue:"final"})).rows.map(r=>r.news_id),["a","b"]);
   const post = {ids:["a","b"],rating:"Интересно",html:"дайджест",attachments:[],corrections:{a:"исправлено"}};
+  await call("plan",{posts:[{...post,ids:["a"]}]},409);
+  await call("plan",{posts:[{...post,rating:"Очень интересно"}]},400);
   assert.deepEqual((await call("plan",{posts:[post]})).posts,[post]);
   now = Date.parse(day+"T13:38:59Z");
   await call("publish",post,409);

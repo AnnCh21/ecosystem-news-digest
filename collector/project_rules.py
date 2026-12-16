@@ -49,6 +49,10 @@ class ProjectRules:
             self.documents[path] = (json.dumps(self.sheets, ensure_ascii=False) if path == self.workbook
                                     else path.read_text(encoding="utf-8-sig"))
         self.common = [router, main]
+        self.largest_companies = list(dict.fromkeys(
+            row[0] for row in self.table("Список компаний.md") if row[0]))
+        if not self.largest_companies:
+            raise ValueError("Пустой первый столбец списка компаний")
         self.spec, = [p for p in self.documents if p.name.startswith("ТЗ ") and p.suffix == ".md"]
         self.common.append(self.spec)
         digest = hashlib.sha256()
@@ -65,6 +69,9 @@ class ProjectRules:
                 # The maintained catalogues are loaded from the individual skill links.
                 content = content.split("\n## Приложение 1.", 1)[0]
             parts.append(f"# {path.relative_to(self.root).as_posix()}\n{content}")
+        if stage in ("news-search", "news-qualification"):
+            parts.append("Крупнейшие компании (только первый столбец, без сокращения общего охвата): "
+                         + json.dumps(self.largest_companies, ensure_ascii=False))
         return "\n\n".join(parts)
 
     def table(self, filename):
@@ -73,6 +80,13 @@ class ProjectRules:
         if len(rows) < 3 or len(rows[0]) != 3 or any(len(row) > 3 for row in rows):
             raise ValueError(f"Ожидается таблица из трёх колонок: {filename}")
         return [[v.strip() for v in row] + [""] * (3 - len(row)) for row in rows[2:]]
+
+    def event_types(self):
+        doc = self.documents[self.library / "Направления инфоповодов новостей.md"]
+        entries = re.findall(r"(?m)^\|\s*2\.(\d+)\s*\|\s*([^|\n]+?)\s*\|\s*$", doc.split("## 4.", 1)[-1])
+        if [int(i) for i, _ in entries] != list(range(1, 16)):
+            raise ValueError("Проверьте раздел 4 справочника направлений инфоповодов")
+        return [name for _, name in entries]
 
     def search_config(self, technical):
         companies = list(dict.fromkeys(v for row in self.table("Список компаний.md") for v in row if v))
@@ -104,8 +118,10 @@ class ProjectRules:
                 continue
             if entry["Тип записи"] == "Слово инфоповода":
                 events.append(key)
-            else:
+            elif entry["Тип записи"] in {"Ключ", "Связка", "Запрос по архивам",
+                                          "Пример связки", "Пример из пояснения", "Пример запроса"}:
                 topics.setdefault(topic, []).append(key)
         if not (companies and sources and topics and events):
             raise ValueError("Пустой справочник сбора")
-        return dict(sources=sources, companies=companies, topics=topics, events=events)
+        return dict(sources=sources, companies=companies, largest_companies=self.largest_companies,
+                    topics=topics, events=events)

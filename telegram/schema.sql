@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS news (
   event_type TEXT,
   source_type TEXT,
   relevance_check TEXT,
+  relevance_reason TEXT,
+  priority INTEGER CHECK (priority BETWEEN 1 AND 4 AND typeof(priority) = 'integer' OR priority IS NULL),
   duplicate_check TEXT,
   source_selection_reason TEXT,
   archive_check TEXT,
@@ -60,3 +62,11 @@ CREATE TABLE IF NOT EXISTS telegram_callbacks (
 );
 
 CREATE INDEX IF NOT EXISTS news_open_review ON news(review_date) WHERE rating IS NULL;
+
+CREATE VIEW IF NOT EXISTS qualification_queue AS
+SELECT n.* FROM news n LEFT JOIN delivery_log l USING(news_id)
+WHERE n.archive_check IS NULL AND n.rating IS NULL
+AND (NULLIF(TRIM(n.relevance_check),'') IS NULL OR n.relevance_check='Требуется проверка')
+AND l.review_message_id IS NULL AND l.final_message_id IS NULL
+AND TRIM(n.news_id)<>'' AND TRIM(n.search_date)<>'' AND TRIM(n.source_url)<>''
+AND TRIM(n.title)<>'' AND TRIM(n.summary)<>'';
