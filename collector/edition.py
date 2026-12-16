@@ -1,6 +1,7 @@
 """Run the editorial stages against the authenticated project Worker."""
 import argparse
 import base64
+import hashlib
 from datetime import date, datetime, timedelta, time as clock_time
 from functools import lru_cache
 from html import escape, unescape
@@ -177,7 +178,10 @@ def evidence(url):
 def registry(queue, day):
     result, after = [], ""
     while True:
-        page = worker("queue", queue=queue, day=day, after=after)["rows"]
+        response = worker("queue", queue=queue, day=day, after=after)
+        if queue == "pending" and response.get("progress_version") != 1:
+            raise ValueError("Сначала обновите Worker для сохранения промежуточных данных")
+        page = response["rows"]
         result.extend(page)
         if len(page) < 100:
             return result
@@ -191,40 +195,85 @@ def index_rows(result, rows):
     return by_id
 
 
-def review_batch(editor, stage, operation, task, rows, *, field=None, **context):
+def review_batch(editor, stage, operation, task, rows, *, field=None, validate=None,
+                 defer=None, **context):
+    """Keep valid rows. Retry only missing, ambiguous or malformed IDs."""
+    indexed = {}
+    errors = {}
     def request(group):
         expected = [row["news_id"] for row in group]
         prompt = (task + "\nВерни ровно одну строку для каждого из этих news_id: "
                   + json.dumps(expected) + ". Скопируй ID без изменений.")
         data = {field: group, **context} if field else group
-        answer = editor.ask(stage, prompt, data, operation=operation)
+        try:
+            answer = editor.ask(stage, prompt, data, operation=operation)
+        except (ValueError, KeyError, TypeError):
+            answer = None
         result = answer.get("rows") if isinstance(answer, dict) else None
-        received = [r.get("news_id") if isinstance(r, dict) else None for r in result] if isinstance(result, list) else []
-        if (len(received) == len(expected) and all(isinstance(key, str) for key in received)
-                and set(received) == set(expected)):
-            return {r["news_id"]: r for r in result}
-        # Model output is untrusted. Log only bounded identifiers, never article text.
-        ids = [key if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key)
-               else "<invalid>" for key in received[:40]]
-        print(f"{operation}: ожидались ID {expected}, получены {ids} (всего {len(received)}).", flush=True)
-        return None
+        candidates = {key: [] for key in expected}
+        for item in result if isinstance(result, list) else []:
+            if isinstance(item, dict) and isinstance(item.get("news_id"), str) and item["news_id"] in candidates:
+                candidates[item["news_id"]].append(item)
+        for key, items in candidates.items():
+            if len(items) != 1:
+                errors[key] = "отсутствующий или повторный ID"
+                continue
+            try:
+                if validate:
+                    validate(items[0])
+            except ValueError as exc:
+                errors[key] = str(exc)
+                continue
+            indexed[key] = items[0]
 
-    for _ in range(2):
-        indexed = request(rows)
-        if indexed is not None:
-            return indexed
-    if len(rows) == 1:
-        raise ValueError(f"{operation}: повторно получен неверный ID для {rows[0]['news_id']}")
-    indexed = {}
-    for row in rows:
-        single = request([row])
-        if single is None:
-            raise ValueError(f"{operation}: поштучная проверка ID {row['news_id']} не прошла")
-        indexed.update(single)
+    request(rows)
+    missing = [r for r in rows if r["news_id"] not in indexed]
+    if missing:
+        request(missing)
+    for row in missing:
+        key = row["news_id"]
+        if key not in indexed and len(missing) > 1:
+            request([row])
+        if key not in indexed:
+            reason = f"{operation} — {errors[key]}"
+            if not defer:
+                raise ValueError(f"{key}: {reason}")
+            defer(key, reason)
     return indexed
 
 
-def group_events(editor, mentions):
+def text_field(value, limit=4000, *, blank=False):
+    return (isinstance(value, str) and (blank or bool(value.strip()))
+            and len(value.encode("utf-16-le", errors="replace")) <= 2 * limit
+            and not re.search(r"[\ud800-\udfff]", value))
+
+
+def check_summary(item):
+    if not text_field(item.get("summary")):
+        raise ValueError("неверное описание")
+
+
+def checkpoint(day, database_ids, fingerprints, summaries, keys, decisions=None):
+    if not keys:
+        return
+    rows = []
+    for key in keys:
+        record = dict(news_id=database_ids[key], fingerprint=fingerprints[key],
+                      summary=summaries[key]["summary"])
+        if decisions is not None:
+            record["decision"] = {k: decisions[key][k] for k in DECISION_FIELDS}
+        rows.append(record)
+    if worker("checkpoint", day=day, rows=rows)["changed"] != len(rows):
+        raise ValueError("Промежуточные данные не подтверждены. Обновите очередь.")
+
+
+def mark_pending(day, database_ids, key, reason):
+    if not worker("recheck", day=day, news_id=database_ids[key], reason=reason)["changed"]:
+        raise ValueError("Запись уже обработана, обновите очередь")
+    print(f"::warning::{database_ids[key]} — требуется проверка. {reason}", flush=True)
+
+
+def group_events(editor, mentions, *, defer=None):
     """Assign one main source to each event before any D1 decision is saved."""
     expected = {row["news_id"] for row in mentions}
     if len(mentions) < 2:
@@ -241,8 +290,12 @@ def group_events(editor, mentions):
         'первоисточниках примени правила приоритета. При полном равенстве выбери первый в списке.'
     )
     originals = {r["news_id"] for r in mentions if r.get("is_original")}
+    partial = {}
     for _ in range(2):
-        result = editor.ask("news-qualification", task, {"mentions": mentions}, operation="группировка событий выпуска")
+        try:
+            result = editor.ask("news-qualification", task, {"mentions": mentions}, operation="группировка событий выпуска")
+        except (ValueError, TypeError, KeyError):
+            continue
         if not isinstance(result, dict):
             continue
         singles, groups = result.get("singles"), result.get("groups")
@@ -253,15 +306,24 @@ def group_events(editor, mentions):
             if not isinstance(group, dict):
                 break
             main, others, reason = group.get("main"), group.get("others"), group.get("reason")
-            if (not isinstance(others, list) or not others or not isinstance(reason, str)
-                    or not reason.strip() or len(reason) > 4000):
+            if not isinstance(others, list) or not others or not text_field(reason):
                 break
             assignments.extend((key, main, reason) for key in [main, *others])
         else:
-            if len(assignments) == len(expected) and all(isinstance(key, str) for key, _, _ in assignments):
-                indexed = {key: (main, reason) for key, main, reason in assignments}
-                if indexed.keys() == expected and all(indexed[key][0] in originals for key in originals):
-                    return indexed
+            if not all(isinstance(key, str) for key, _, _ in assignments):
+                continue
+            indexed = {key: (main, reason) for key, main, reason in assignments}
+            if (len(indexed) != len(assignments) or not indexed.keys() <= expected
+                    or any(indexed[key][0] not in originals for key in originals & indexed.keys())):
+                continue
+            if indexed.keys() == expected:
+                return indexed
+            if len(indexed) > len(partial):
+                partial = indexed
+    if defer and partial:
+        for key in expected - partial.keys():
+            defer(key, "Не подтверждена группа события")
+        return partial
     raise ValueError("Группировка событий: не подтверждено распределение всех ID по непересекающимся группам")
 
 
@@ -364,26 +426,47 @@ def read_evidence(url):
         return ""
 
 
-def validate_decision(item, allowed):
-    if type(item.get("relevant")) is not bool or type(item.get("is_original")) is not bool:
+DECISION_FIELDS = ("country", "companies", "category", "source_type", "event_type", "is_original",
+                   "relevant", "priority", "relevance_reason", "needs_check", "check_analogs")
+
+
+def validate_decision(item, allowed, *, provisional=False):
+    if not isinstance(item, dict) or any(k not in item for k in DECISION_FIELDS):
+        raise ValueError("отсутствуют обязательные поля решения")
+    if any(type(item[k]) is not bool for k in ("needs_check", "check_analogs", "is_original")):
+        raise ValueError("неверные признаки проверки или первоисточника")
+    if not text_field(item["relevance_reason"]):
+        raise ValueError("требуется обоснование релевантности")
+    for field in ("country", "companies", "category", "event_type", "source_type"):
+        if not text_field(item[field], 1500 if field in ("companies", "category") else 4000,
+                          blank=item["relevant"] is not True):
+            raise ValueError(f"неверное поле {field}")
+    if item["priority"] is not None and not valid_priority(item["priority"]):
+        raise ValueError("Проверьте приоритет новости")
+    if item["needs_check"] or item["check_analogs"]:
+        if provisional and (item["relevant"] is None or type(item["relevant"]) is bool):
+            return
+        raise ValueError("повторная проверка не дала итогового решения")
+    if type(item["relevant"]) is not bool:
         raise ValueError("Не завершена проверка релевантности")
-    if not isinstance(item.get("relevance_reason"), str) or not 0 < len(item["relevance_reason"].strip()) <= 4000:
-        raise ValueError("Требуется обоснование релевантности")
-    if (item["relevant"] or item.get("priority") is not None) and not valid_priority(item.get("priority")):
+    if item["relevant"] and item["priority"] is None:
         raise ValueError("Проверьте приоритет новости")
     values = [v.strip() for v in item["event_type"].split("/")] if item.get("event_type") else []
     if (not values and item["relevant"]) or any(v not in allowed for v in values) or len(set(values)) != len(values):
         raise ValueError("Направление инфоповода отсутствует или не соответствует справочнику")
     item["event_type"] = " / ".join(values)
+    if not text_field(item["event_type"], blank=True):
+        raise ValueError("слишком длинное направление")
 
 
-def qualify(editor, facts, database_ids, summaries, day):
+def qualify(editor, facts, database_ids, summaries, day, *, fingerprints=None):
     allowed = editor.rules.event_types()
     task = (
         'Выполни шаг 1 для каждого кандидата. Верни {"rows":[{"news_id":"…","country":"…",'
         '"companies":"…","category":"…","event_type":"…","source_type":"…","is_original":false,'
         '"relevant":true,"priority":1,"relevance_reason":"Факт и решающий критерий",'
         '"needs_check":false,"check_analogs":false}]}. '
+        'Все ключи обязательны. Неизвестные текстовые поля отклонённой новости заполни пустой строкой. '
         'Укажи точные направления из event_types через /, основное первым. Для исключённого сюжета '
         'вне направлений допустима пустая строка. Не путай рубрику, категорию и инфоповод. '
         'Сначала проверь основания приоритета 4, затем остальные по пп. 1.1–1.3. '
@@ -395,47 +478,116 @@ def qualify(editor, facts, database_ids, summaries, day):
     for start in range(0, len(facts), 12):
         batch = facts[start:start + 12]
         result = review_batch(editor, "news-qualification", "оценка релевантности", task,
-                              batch, field="requested", event_types=allowed)
+            batch, field="requested", event_types=allowed,
+            validate=lambda item: validate_decision(item, allowed, provisional=True),
+            defer=lambda key, reason: mark_pending(day, database_ids, key, reason))
+        verify = []
+        accepted = []
         for row in batch:
             key = row["news_id"]
+            if key not in result:
+                continue
+            item = {k: result[key][k] for k in (*DECISION_FIELDS, "news_id")}
+            result[key] = item
+            if (not row["source_text"] or item["needs_check"] or item["check_analogs"]
+                    or row.get("relevance_check") == "Требуется проверка"):
+                verify.append(row)
+            else:
+                decisions[key] = item
+                accepted.append(key)
+        if fingerprints is not None:
+            checkpoint(day, database_ids, fingerprints, summaries, accepted, decisions)
+        for row in verify:
+            key = row["news_id"]
             item = result[key]
-            if (not row["source_text"] or item.get("needs_check") or item.get("check_analogs")
-                    or item.get("relevant") is None or row.get("relevance_check") == "Требуется проверка"):
-                reason = item.get("relevance_reason") or "Проверить содержание и стадию события"
-                if not row["source_text"]:
-                    reason = "Не удалось прочитать публикацию. Повторно проверить факт и стадию."
-                changed = worker("recheck", day=day, news_id=database_ids[key], reason=reason)
-                if not changed["changed"]:
-                    raise ValueError("Запись уже обработана, обновите очередь")
-                source = read_evidence(row["source_url"]) or row["source_text"]
-                row.update(source_text=source, source_excerpt=source[:3500])
-                retry = editor.ask("news-qualification", task +
-                    ' Это заключительная проверка. Повторно ищи первоисточники и подтверждающие документы, '
-                    'при необходимости российские аналоги по конкретному действию клиента на дату события. '
-                    'Укажи проверенный факт сравнения и прямую ссылку в relevance_reason. Пустая выдача '
-                    'не доказывает отсутствия аналогов. Если условие не подтверждено, верни relevant=false '
-                    'с причиной. Верни окончательный результат, needs_check=false и check_analogs=false. '
-                    'В строку добавь проверенное summary со стадией и evidence_url с адресом проверенной '
-                    'страницы. Не меняй ID или исходный заголовок.',
-                    {"requested": [row], "event_types": allowed, "check": reason, "previous": item},
-                    search=True, operation="повторная проверка фактов и российских аналогов")
-                resolved = index_rows(retry["rows"], [row])[key]
-                if resolved.get("needs_check") or resolved.get("check_analogs"):
-                    raise ValueError("Повторная проверка не дала итогового решения")
-                if resolved.get("relevant") and (not source or item.get("check_analogs")):
-                    url = resolved.get("evidence_url")
-                    if not url or url not in retry["visited"]:
-                        resolved.update(relevant=False, priority=None, is_original=False,
-                            relevance_reason="При повторном поиске не подтверждён источник для проверки условия: " + reason[:3700])
-                    elif url not in resolved["relevance_reason"]:
-                        resolved["relevance_reason"] += " " + url
-                if resolved.get("summary"):
-                    row["summary"] = summaries[key]["summary"] = resolved["summary"]
-                item = resolved
-            validate_decision(item, allowed)
-            decisions[key] = item
-        print(f"Проверена релевантность: {len(decisions)} из {len(facts)}.", flush=True)
+            reason = item["relevance_reason"] if row["source_text"] else "Повторно проверить текст и стадию."
+            if not worker("recheck", day=day, news_id=database_ids[key], reason=reason)["changed"]:
+                raise ValueError("Запись уже обработана, обновите очередь")
+            source = read_evidence(row["source_url"]) or row["source_text"]
+            row.update(source_text=source, source_excerpt=source[:3500])
+            for attempt in range(2):
+                try:
+                    retry = editor.ask("news-qualification", task +
+                        ' Это заключительная проверка. Повторно ищи первоисточники и подтверждающие документы, '
+                        'при необходимости российские аналоги по конкретному действию клиента на дату события. '
+                        'Укажи проверенный факт сравнения и прямую ссылку в relevance_reason. Пустая выдача '
+                        'не доказывает отсутствия аналогов. Если условие не подтверждено, верни relevant=false '
+                        'с причиной. Верни окончательный результат, needs_check=false и check_analogs=false. '
+                        'В строку добавь проверенное summary со стадией и evidence_url с адресом проверенной '
+                        'страницы. Не меняй ID или исходный заголовок.',
+                        {"requested": [row], "event_types": allowed, "check": reason, "previous": item},
+                        search=True, operation="повторная проверка фактов и российских аналогов")
+                    resolved = index_rows(retry["rows"], [row])[key]
+                    validate_decision(resolved, allowed)
+                    check_summary(resolved)
+                    if resolved["relevant"] and (not source or item["check_analogs"]):
+                        url = resolved.get("evidence_url")
+                        if not text_field(url, 2048) or url not in retry["visited"]:
+                            resolved.update(relevant=False, priority=None, is_original=False,
+                                relevance_reason="Не подтверждён источник для проверки условия. " + reason[:1800])
+                        elif url not in resolved["relevance_reason"]:
+                            resolved["relevance_reason"] += " " + url
+                    validate_decision(resolved, allowed)
+                    break
+                except (ValueError, KeyError, TypeError, SearchExpansionError):
+                    continue
+            else:
+                mark_pending(day, database_ids, key, "Нет корректного решения после повторной проверки")
+                continue
+            row["summary"] = summaries[key]["summary"] = resolved["summary"]
+            decisions[key] = {k: resolved[k] for k in (*DECISION_FIELDS, "news_id")}
+            if fingerprints is not None:
+                checkpoint(day, database_ids, fingerprints, summaries, [key], decisions)
+        print(f"Принято решений: {len(decisions)} из {len(facts)}.", flush=True)
     return decisions
+
+
+def resume_inputs(editor, pending, database_ids, day):
+    summaries, decisions, fingerprints = {}, {}, {}
+    sources = []
+    allowed = editor.rules.event_types()
+    for row in pending:
+        key = row["news_id"]
+        inputs = [editor.rules.version, day, database_ids[key],
+                  *(row.get(f) for f in ("source_url", "title", "summary", "published_at"))]
+        fingerprint = hashlib.sha256(json.dumps(inputs, default=str).encode()).hexdigest()
+        fingerprints[key] = fingerprint
+        saved = row.pop("fingerprint", None)
+        summary = row.pop("checked_summary", None)
+        decision = row.pop("decision_json", None)
+        if saved == fingerprint and text_field(summary):
+            summaries[key] = dict(summary=summary)
+            if decision:
+                try:
+                    item = json.loads(decision)
+                    validate_decision(item, allowed)
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    decisions[key] = dict({k: item[k] for k in DECISION_FIELDS}, news_id=key)
+                    continue
+        sources.append(row)
+    print(f"Восстановлено из D1 описаний {len(summaries)}, решений {len(decisions)}.", flush=True)
+    for start in range(0, len(sources), 8):
+        group = sources[start:start + 8]
+        for row in group:
+            row["source_text"] = read_evidence(row["source_url"])
+        batch = [r for r in group if r["news_id"] not in summaries]
+        if not batch:
+            continue
+        checked = review_batch(editor, "news-search", "проверка описаний",
+            'Для каждого ID верни {"rows":[{"news_id":"…","summary":"…"}]}. '
+            "Проверь исходное описание и сохрани только подтверждённые сведения. Укажи конкретное действие "
+            "и его стадию, участников, объект, место и отличительные детали события, когда они известны.",
+            batch, validate=check_summary, defer=lambda key, reason: mark_pending(day, database_ids, key, reason))
+        summaries.update(checked)
+        checkpoint(day, database_ids, fingerprints, summaries, checked)
+        print(f"Проверены описания: {len(summaries)} из {len(pending)}.", flush=True)
+    facts = [dict(r, summary=summaries[r["news_id"]]["summary"], source_excerpt=r.get("source_text", "")[:3500])
+             for r in pending if r["news_id"] in summaries]
+    fresh = [r for r in facts if r["news_id"] not in decisions]
+    decisions.update(qualify(editor, fresh, database_ids, summaries, day, fingerprints=fingerprints))
+    return [r for r in facts if r["news_id"] in decisions], decisions, summaries
 
 
 def review(editor, day):
@@ -450,21 +602,9 @@ def review(editor, day):
                 key = f"{prefix}{number}"
                 database_ids[key] = row["news_id"]
                 group[number - 1] = dict(row, news_id=key)
-        source_data = []
-        for row in pending:
-            source_data.append(dict(row, source_text=read_evidence(row["source_url"])))
-        summaries = {}
-        for start in range(0, len(source_data), 8):
-            batch = source_data[start:start + 8]
-            summaries.update(review_batch(editor, "news-search", "проверка описаний",
-                'Для каждого ID верни {"rows":[{"news_id":"…","summary":"…"}]}. '
-                "Проверь исходное описание и сохрани только подтверждённые сведения. Укажи конкретное действие "
-                "и его стадию, участников, объект, место и отличительные детали события, когда они известны.", batch))
-            print(f"Проверены описания: {len(summaries)} из {len(pending)}.", flush=True)
-        facts = [dict(r, summary=summaries[r["news_id"]]["summary"], source_excerpt=r["source_text"][:3500])
-                 for r in source_data]
-        next_date = review_date(day)
-        decisions = qualify(editor, facts, database_ids, summaries, day)
+        facts, decisions, summaries = resume_inputs(editor, pending, database_ids, day)
+        next_date = review_date(day) if decisions else day
+        deferred = {r["news_id"] for r in pending} - decisions.keys()
         mentions = []
         for row in facts:
             key = row["news_id"]
@@ -474,9 +614,13 @@ def review(editor, day):
             if item["relevant"]:
                 mentions.append({**{k: row.get(k) for k in ("news_id", "source_url", "published_at", "title", "summary")},
                                  "companies": item["companies"], "source_type": item["source_type"],
-                                 "category": item["category"], "is_original": item["is_original"] and
-                                 bool(row["source_excerpt"].strip())})
-        assignments = group_events(editor, mentions)
+                                 "category": item["category"], "is_original": item["is_original"]})
+        def defer_group(key, reason):
+            mark_pending(day, database_ids, key, reason)
+            deferred.add(key)
+            del decisions[key]
+        assignments = group_events(editor, mentions, defer=defer_group)
+        mentions = [row for row in mentions if row["news_id"] in assignments]
         primary = []
         alternatives = {}
         for row in mentions:
@@ -494,10 +638,15 @@ def review(editor, day):
         print(f"Релевантных публикаций: {len(mentions)}, событий: {len(primary)}, "
               f"повторов внутри выпуска: {len(mentions) - len(primary)}.", flush=True)
         previous = {}
+        unresolved = set()
         for offset in range(0,len(archive),50):
             history = archive[offset:offset+50]
             history_ids = {r["news_id"] for r in history}
-            remaining = [r for r in primary if r["news_id"] not in previous]
+            def check_match(match):
+                if "archive_id" not in match or (match["archive_id"] is not None and
+                        (not isinstance(match["archive_id"], str) or match["archive_id"] not in history_ids)):
+                    raise ValueError("неверный ID из архива")
+            remaining = [r for r in primary if r["news_id"] not in previous and r["news_id"] not in unresolved]
             for i in range(0,len(remaining),12):
                 batch = remaining[i:i+12]
                 matches = review_batch(editor, "news-qualification", "сверка с архивом",
@@ -505,15 +654,23 @@ def review(editor, day):
                     'Новый подтверждённый этап оставляй отдельным. Для каждого кандидата верни '
                     '{"rows":[{"news_id":"ID кандидата","archive_id":null}]}. '
                     'Для совпавшего события верни его архивный ID вместо null.',
-                    batch, field="candidates", archive=history)
+                    batch, field="candidates", archive=history, validate=check_match,
+                    defer=lambda key, reason: unresolved.add(key))
                 for key, match in matches.items():
                     archive_id = match["archive_id"]
                     if archive_id is not None:
-                        if archive_id not in history_ids:
-                            raise ValueError("Неизвестный ID из архива")
                         previous[key] = archive_id
+        for key, (main, _) in assignments.items():
+            if main in unresolved:
+                defer_group(key, "Не завершена сверка группы с архивом")
+        if deferred:
+            message = f"За {day} требуют проверки {len(deferred)} из {len(pending)} публикаций."
+            print("::warning::" + message, flush=True)
+            if os.getenv("GITHUB_STEP_SUMMARY"):
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
+                    print(message, file=report)
         events = [dict(r, other_urls=[a["source_url"] for a in alternatives.get(r["news_id"], [])])
-                  for r in primary if r["news_id"] not in previous and not r["is_original"]]
+                  for r in primary if r["news_id"] not in previous and r["news_id"] not in unresolved and not r["is_original"]]
         end = datetime.combine(date.fromisoformat(day), COLLECTION_TIME, MSK)
         found, reasons = find_originals(editor, events, end)
         promoted = {}
@@ -533,6 +690,9 @@ def review(editor, day):
                     continue
                 db_id = pending_ids[url]
                 target = local_ids.get(db_id)
+                if target in deferred:
+                    reasons[key] = "Первоисточник ожидает отдельной проверки"
+                    continue
                 if target in assignments and assignments[target][0] != key:
                     reasons[key] = "Публикация отнесена к другому событию выпуска"
                     continue

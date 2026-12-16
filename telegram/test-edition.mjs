@@ -43,6 +43,8 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
     return JSON.parse(body);
   }
   let sends = 0;
+  // Exercise the upgrade path on a database predating progress storage.
+  sql.exec("DROP TABLE qualification_progress");
   t.mock.method(globalThis,"fetch",async (address,options) => {
     if (address.endsWith("/getMe")) return Response.json({ok:true,result:{username:"EcosystemNews_gpb_bot"}});
     if (address.endsWith("/getWebhookInfo")) return Response.json({ok:true,result:{url:"https://example.org/telegram"}});
@@ -60,6 +62,21 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
       event_type:"Запуск нового продукта или сервиса",source_type:"СМИ",summary:"новость",
       priority:1,relevance_reason:"новая услуга",source_selection_reason:"источник",relevant:true,review_date:day};
     if (id === "d") {
+      const progress = {news_id:id,fingerprint:"a".repeat(64),summary:"Проверено"};
+      const save = (data, date=day) => call("checkpoint",{day:date,rows:[data]});
+      assert.equal((await save(progress,"2020-01-09")).changed,0);
+      assert.equal((await save(progress)).changed,1);
+      await call("checkpoint",{rows:[progress,progress]},400);
+      await call("checkpoint",{rows:[{...progress,decision:{relevant:"true"}}]},400);
+      const decision = {relevant:true,is_original:false};
+      assert.equal((await save({...progress,decision})).changed,1);
+      assert.equal((await save(progress)).changed,0);
+      const queue = await call("queue",{queue:"pending"});
+      assert.equal(queue.progress_version,1);
+      assert.equal(queue.rows[0].checked_summary,progress.summary);
+      assert.deepEqual(JSON.parse(queue.rows[0].decision_json),decision);
+      assert.equal(queue.rows[0].summary,"summary");
+      assert.equal(queue.rows[0].review_date,null);
       await call("recheck",{news_id:id,reason:"Нужно подтвердить стадию"});
       assert.equal((await call("queue",{queue:"pending"})).rows[0].relevance_check,"Требуется проверка");
       assert.ok(!(await call("queue",{queue:"cards"})).rows.some(r=>r.news_id===id));
@@ -69,6 +86,8 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
       assert.equal(rejected.source_selection_reason,null);
       assert.equal(rejected.relevance_check,"🔴");
       assert.equal(rejected.review_date,null);
+      assert.equal((await save(progress)).changed,0);
+      assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM qualification_progress").get().n,0);
       continue;
     }
     for (const priority of [0,5,null,true,1.5]) await call("decision",{row:{...row,priority}},400);

@@ -70,7 +70,8 @@ class Qualification(unittest.TestCase):
         editor = edition.Editor(self.rules)
         facts = [dict(news_id="n1",source_url="https://example.org",source_text="Тест Dots")]
         item = dict(news_id="n1",relevance_reason="Проверить исходящие звонки",is_original=False,
-                    relevant=None,check_analogs=True)
+                    relevant=None,check_analogs=True,needs_check=False,country="США",source_type="СМИ",
+                    companies="OpenAI", category="ИИ", priority=None, event_type="")
         url = "https://example.org/test"
         result = dict(item, check_analogs=False, relevant=True, priority=2, evidence_url=url,
                       event_type=self.rules.event_types()[6], summary="Тест звонков Dots")

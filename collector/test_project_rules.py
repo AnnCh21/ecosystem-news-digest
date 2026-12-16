@@ -23,7 +23,7 @@ class RulesTests(unittest.TestCase):
         rows = [{"news_id": "n1"}, {"news_id": "n2"}]
         for answers, sizes in [
             ([{"rows": rows[::-1]}], [2]),
-            ([{"rows": [rows[0]]}, {"rows": rows}], [2, 2]),
+            ([{"rows": [rows[0]]}, {"rows": rows}], [2, 1]),
             ([{"rows": [rows[0], rows[0]]}, {"rows": [{"news_id": "unknown"}]},
               {"rows": rows[:1]}, {"rows": rows[1:]}], [2, 2, 1, 1]),
         ]:
@@ -66,7 +66,7 @@ class RulesTests(unittest.TestCase):
                 return {"rows": [dict(news_id=r["news_id"], summary=r["news_id"]) for r in data]}
             if "requested" in data:
                 return {"rows": [dict(news_id=r["news_id"], companies="C", source_type="СМИ", relevant=True,
-                                      category="банк", is_original=False, priority=2,
+                                      category="банк", is_original=False, priority=2, country="Россия", needs_check=False, check_analogs=False,
                                       event_type="Стратегия, планы и анонсы", relevance_reason="Планы развития сервиса")
                                  for r in data["requested"]]}
             if "mentions" in data:
@@ -78,9 +78,10 @@ class RulesTests(unittest.TestCase):
                 patch.object(edition, "registry", side_effect=[rows, [{"news_id":"archive-id"}], []]) as registry, \
                 patch.object(edition, "evidence", return_value="text"), \
                 patch.object(edition, "review_date", return_value="2026-12-14"), patch.object(edition, "worker") as worker:
+            worker.side_effect = lambda action, **kw: {"changed": len(kw.get("rows", [1]))}
             edition.main()
         self.assertEqual(registry.call_args_list[0], call("pending", "2026-12-14"))
-        written = [c.kwargs["row"] for c in worker.call_args_list]
+        written = [c.kwargs["row"] for c in worker.call_args_list if c.args == ("decision",)]
         self.assertEqual([(r["news_id"], r["main_id"], r["summary"]) for r in written],
                          [("original-0", "archive-id", "n1"), ("original-1", "archive-id", "n2")])
 
@@ -191,7 +192,7 @@ class RulesTests(unittest.TestCase):
                     with patch.dict(os.environ, NEWS_AI_CREDITS_ONLY="true", OPENAI_API_KEY="test",
                                     NEWS_AI_MODEL="test", GITHUB_STEP_SUMMARY=str(summary)), \
                             patch.object(edition, "post_json", side_effect=[failure]), \
-                            patch.object(edition, "worker", return_value={"rows":[]}) as worker:
+                            patch.object(edition, "worker", return_value={"rows":[], "progress_version":1}) as worker:
                         self.run_review_stages(directory, stages)
                     self.assertIn(call("queue", queue="pending", day="2026-12-12", after=""), worker.call_args_list)
                     self.assertIn("Дополнительный веб-поиск за 2026-12-12 не завершён",

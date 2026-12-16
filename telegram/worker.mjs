@@ -268,6 +268,10 @@ async function migrate(db) {
     catch (error) { if (!/duplicate column name/i.test(error.message)) throw error; }
   }
   await db.prepare("CREATE INDEX IF NOT EXISTS news_source_url ON news(source_url)").run();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS qualification_progress (
+    news_id TEXT PRIMARY KEY REFERENCES news(news_id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL, checked_summary TEXT NOT NULL, decision_json TEXT
+  )`).run();
   await db.prepare(`CREATE VIEW IF NOT EXISTS qualification_queue AS
 SELECT n.* FROM news n LEFT JOIN delivery_log l USING(news_id)
 WHERE n.archive_check IS NULL AND n.rating IS NULL
@@ -449,11 +453,33 @@ async function edition(request, env) {
     };
     if (!Object.hasOwn(conditions, input.queue)) return reply("Неизвестная очередь.", 400);
     if (input.queue === "final" && !closed) return reply("Отбор ещё открыт.", 409);
-    const fields = input.queue === "archive" ? "n.news_id,n.source_url,n.title,n.companies,n.summary" : "n.*";
-    const from = input.queue === "pending" ? "qualification_queue n" : "news n LEFT JOIN delivery_log l USING(news_id)";
+    const fields = input.queue === "archive" ? "n.news_id,n.source_url,n.title,n.companies,n.summary" :
+      input.queue === "pending" ? "n.*,p.fingerprint,p.checked_summary,p.decision_json" : "n.*";
+    const from = input.queue === "pending" ? "qualification_queue n LEFT JOIN qualification_progress p USING(news_id)" :
+      "news n LEFT JOIN delivery_log l USING(news_id)";
     const {results} = await db.prepare("SELECT " + fields + " FROM " + from + " WHERE "
       + conditions[input.queue] + " AND n.news_id>? ORDER BY n.news_id LIMIT 100").bind(day, input.after || "").all();
-    return Response.json({rows: results, qualification_version: 2});
+    return Response.json({rows: results, qualification_version: 2, progress_version: 1});
+  }
+  if (action === "checkpoint") {
+    const rows = input.rows;
+    if (!Array.isArray(rows) || !rows.length || rows.length > 12 ||
+        rows.some(r => !r || typeof r.news_id !== "string" || !/^[a-f0-9]{64}$/.test(r.fingerprint) ||
+          typeof r.summary !== "string" || !r.summary.trim() || r.summary.length > 4000 ||
+          (r.decision != null && (typeof r.decision.relevant !== "boolean" ||
+            typeof r.decision.is_original !== "boolean" || JSON.stringify(r.decision).length > 40000))) ||
+        new Set(rows.map(r => r.news_id)).size !== rows.length)
+      return reply("Некорректные промежуточные данные.",400);
+    // Never reopen a completed, delivered or manually rated row.
+    const saved = await db.batch(rows.map(r => db.prepare(`
+      INSERT INTO qualification_progress(news_id,fingerprint,checked_summary,decision_json)
+      SELECT n.news_id,?,?,? FROM qualification_queue n WHERE n.news_id=? AND ${isoSearchDate}=?
+      ON CONFLICT(news_id) DO UPDATE SET fingerprint=excluded.fingerprint,
+        checked_summary=excluded.checked_summary,decision_json=excluded.decision_json
+      WHERE qualification_progress.fingerprint<>excluded.fingerprint
+        OR qualification_progress.decision_json IS NULL OR excluded.decision_json IS NOT NULL`)
+      .bind(r.fingerprint,r.summary,r.decision == null ? null : JSON.stringify(r.decision),r.news_id,day)));
+    return Response.json({changed:saved.reduce((n, s) => n+s.meta.changes, 0)});
   }
   if (action === "recheck") {
     if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 4000)
@@ -486,6 +512,7 @@ async function edition(request, env) {
           r.relevant?(primary?"Основное упоминание":duplicate):null, isNew?"New":(r.relevant?duplicate:"Отклонено"),
           isNew?r.review_date:null,r.news_id,day),
       db.prepare("INSERT OR IGNORE INTO delivery_log(news_id) SELECT news_id FROM news WHERE news_id=? AND archive_check='New'").bind(r.news_id),
+      db.prepare("DELETE FROM qualification_progress WHERE news_id=? AND EXISTS (SELECT 1 FROM news WHERE news_id=? AND archive_check IS NOT NULL)").bind(r.news_id,r.news_id),
     ]);
     return Response.json({changed: changed.meta.changes});
   }

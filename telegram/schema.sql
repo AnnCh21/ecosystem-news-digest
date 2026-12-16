@@ -23,6 +23,13 @@ CREATE TABLE IF NOT EXISTS news (
 
 CREATE INDEX IF NOT EXISTS news_source_url ON news(source_url);
 
+CREATE TABLE IF NOT EXISTS qualification_progress (
+  news_id TEXT PRIMARY KEY REFERENCES news(news_id) ON DELETE CASCADE,
+  fingerprint TEXT NOT NULL,
+  checked_summary TEXT NOT NULL,
+  decision_json TEXT
+);
+
 CREATE TABLE IF NOT EXISTS delivery_log (
   news_id TEXT PRIMARY KEY NOT NULL REFERENCES news(news_id),
   review_message_id INTEGER UNIQUE,

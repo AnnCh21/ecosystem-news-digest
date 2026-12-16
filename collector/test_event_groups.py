@@ -72,7 +72,7 @@ class EventGroupTests(unittest.TestCase):
                 return {"rows": [dict(news_id=r["news_id"], summary="Планы банка") for r in data]}
             if "requested" in data:
                 return {"rows": [dict(news_id=r["news_id"], relevant=True, companies="ВТБ", source_type="СМИ",
-                                      category="ИИ", is_original=False, priority=2,
+                                      category="ИИ", is_original=False, priority=2, country="Россия", needs_check=False, check_analogs=False,
                                       event_type="Стратегия, планы и анонсы", relevance_reason="Планы развития сервиса") for r in data["requested"]]}
             if "mentions" in data:
                 return {"singles": [], "groups": [dict(main="n1", others=["n2"], reason="Более полное сообщение")]}
@@ -91,9 +91,10 @@ class EventGroupTests(unittest.TestCase):
                 patch.object(edition, "registry", side_effect=[rows, [], [official_row], []]), \
                 patch.object(edition, "store_items") as store, patch.object(edition, "worker") as worker, \
                 patch.object(edition, "review_date", return_value="2026-12-14"):
+            worker.side_effect = lambda action, **kw: {"changed": len(kw.get("rows", [1]))}
             edition.review(editor, "2026-12-14")
         self.assertEqual(store.call_args.args[1][0]["source_url"], official)
-        written = [c.kwargs["row"] for c in worker.call_args_list]
+        written = [c.kwargs["row"] for c in worker.call_args_list if c.args == ("decision",)]
         self.assertEqual([r["news_id"] for r in written], ["db-official", "db-0", "db-1"])
         self.assertTrue(all(r["main_id"] == "db-official" for r in written))
         self.assertTrue(all(r["priority"] == 2 and r["relevance_reason"] == "Планы развития сервиса" for r in written))
@@ -132,6 +133,16 @@ class EventGroupTests(unittest.TestCase):
                 edition.group_events(editor, mentions)
             self.assertEqual(editor.ask.call_count, 2)
 
+    def test_missing_member_is_deferred_without_guessing_a_group(self):
+        editor = Mock()
+        editor.ask.return_value = {"singles":["n1"], "groups":[]}
+        deferred = []
+        result = edition.group_events(editor, [{"news_id":"n1"},{"news_id":"n2"}],
+                                      defer=lambda key, reason: deferred.append(key))
+        self.assertEqual(deferred, ["n2"])
+        self.assertEqual(set(result), {"n1"})
+        self.assertEqual(editor.ask.call_count, 2)
+
     def test_cross_batch_decisions_reach_worker_once_per_event(self):
         titles = [story[0] for story in STORIES] + CONTROLS + [story[1] for story in STORIES]
         rows = [dict(news_id=f"db-{i}", title=t, source_url=f"https://example.org/{i}") for i,t in enumerate(titles)]
@@ -140,7 +151,7 @@ class EventGroupTests(unittest.TestCase):
                 return {"rows": [dict(news_id=r["news_id"], summary=r["title"]) for r in data]}
             if "requested" in data:
                 return {"rows": [dict(news_id=r["news_id"], relevant=True, companies="участник", source_type="СМИ",
-                                      category="событие", is_original=False, priority=2,
+                                      category="событие", is_original=False, priority=2, country="Россия", needs_check=False, check_analogs=False,
                                       event_type="Стратегия, планы и анонсы", relevance_reason="Планы развития сервиса")
                                  for r in data["requested"]]}
             if "events" in data:
@@ -155,6 +166,7 @@ class EventGroupTests(unittest.TestCase):
         editor.ask.side_effect = answer
         with patch.object(edition, "evidence", return_value="Текст публикации"), patch.object(edition, "review_date", return_value="2026-12-14"), \
                 patch.object(edition, "registry", side_effect=[rows, [], []]), patch.object(edition, "worker") as worker:
+            worker.side_effect = lambda action, **kw: {"changed": len(kw.get("rows", [1]))}
             edition.review(editor, "2026-12-14")
         written = [c.kwargs["row"] for c in worker.call_args_list if c.args == ("decision",)]
         self.assertEqual(len(written), len(titles))
