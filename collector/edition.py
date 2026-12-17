@@ -20,6 +20,7 @@ from bs4 import BeautifulSoup
 
 from collect import AGENT, COLLECTION_TIME, MSK, WORKER, article, download, public_url, store_file, store_items
 from project_rules import ProjectRules
+from editorial_checks import audit_focus, check_archive, reconcile, valid_card, valid_people, valid_text
 
 REVIEW_CUTOFF = clock_time(16, 30)
 PUBLICATION_TIME = clock_time(16, 39)
@@ -497,6 +498,8 @@ def qualify(editor, facts, database_ids, summaries, day, *, fingerprints=None):
         'Неизвестные текстовые поля отклонённой новости заполни пустой строкой. '
         'Укажи точные направления из event_types через /, основное первым. Для исключённого сюжета '
         'вне направлений допустима пустая строка. Не путай рубрику, категорию и инфоповод. '
+        'Определи основной сюжет. Исключи продвижение доступной функции и стандартное предложение '
+        'без новой механики, сохрани специальные основания для карт. В обосновании назови изменение. '
         'Сначала проверь основания приоритета 4, затем остальные по пп. 1.1–1.3. '
         'priority – целое число 1–4, для отклонённого вне фокуса null. Стоп-слова проверяй в контексте. '
         'is_original=true только у подтверждённой публикации автора. Пересказ сам по себе не основание отказа. '
@@ -606,7 +609,7 @@ def resume_inputs(editor, pending, database_ids, day):
         checked = review_batch(editor, "news-search", "проверка описаний",
             'Для каждого ID верни {"rows":[{"news_id":"…","summary":"…"}]}. '
             "Проверь исходное описание и сохрани только подтверждённые сведения. Укажи конкретное действие "
-            "и его стадию, участников, объект, место и отличительные детали события, когда они известны.",
+            "и его стадию, участников, объект, место и отличительные детали события. Для каждого названного человека сохрани подтверждённые должность и организацию.",
             batch, validate=check_summary, defer=lambda key, reason: mark_pending(day, database_ids, key, reason))
         summaries.update(checked)
         checkpoint(day, database_ids, fingerprints, summaries, checked)
@@ -616,6 +619,35 @@ def resume_inputs(editor, pending, database_ids, day):
     fresh = [r for r in facts if r["news_id"] not in decisions]
     decisions.update(qualify(editor, fresh, database_ids, summaries, day, fingerprints=fingerprints))
     return [r for r in facts if r["news_id"] in decisions], decisions, summaries
+
+
+def prepare_card(editor, row):
+    task = (
+        'Верни {"headline":"заголовок\\nнеобязательное пояснение","people":[]}. Обе строки по-русски, '
+        'без ссылок, разметки и служебных сведений. Стадию укажи в первой строке. Для каждого '
+        'упомянутого человека добавь в people {"name":"Имя Фамилия","role":"должность",'
+        '"organization":"организация"}. Все три значения из источника должны быть вместе в строке '
+        'первого упоминания. При отсутствии людей верни пустой массив. Если факт, стадию или '
+        'необходимую атрибуцию подтвердить нельзя, верни только {"blocked":true}.')
+    data = dict(row)
+    blocked = False
+    for attempt in range(2):
+        if attempt:
+            source = read_evidence(row["source_url"])
+            if source:
+                data["source_text"] = source
+            elif blocked:
+                return None
+            task += ' Сверь с доступными фактами заново. Исправь язык, служебные фразы и атрибуцию.'
+        try:
+            card = editor.ask("news-review-card", task, data, operation="подготовка карточки эксперту")
+        except (ValueError, KeyError, TypeError):
+            card = None
+        blocked = isinstance(card, dict) and card.get("blocked")
+        evidence = "\n".join(data.get(k) or "" for k in ("title", "summary", "source_text"))
+        if valid_card(card, evidence):
+            return card["headline"]
+    return None
 
 
 def review(editor, day):
@@ -633,8 +665,17 @@ def review(editor, day):
         facts, decisions, summaries = resume_inputs(editor, pending, database_ids, day)
         next_date = review_date(day) if decisions else day
         deferred = {r["news_id"] for r in pending} - decisions.keys()
+
+        def defer_group(key, reason):
+            mark_pending(day, database_ids, key, reason)
+            deferred.add(key)
+            del decisions[key]
+
+        audit_focus(editor, review_batch, facts, decisions, defer_group)
         mentions = []
         for row in facts:
+            if row["news_id"] in deferred:
+                continue
             key = row["news_id"]
             item = decisions[key]
             item["main_id"] = key
@@ -643,11 +684,19 @@ def review(editor, day):
                 mentions.append({**{k: row.get(k) for k in ("news_id", "source_url", "published_at", "title", "summary")},
                                  "companies": item["companies"], "source_type": item["source_type"],
                                  "category": item["category"], "is_original": item["is_original"]})
-        def defer_group(key, reason):
-            mark_pending(day, database_ids, key, reason)
-            deferred.add(key)
-            del decisions[key]
-        assignments = group_events(editor, mentions, defer=defer_group)
+        # Preserve the full-window semantic comparison. Fall back to smaller groups
+        # if a large response is incomplete, then audit across all batch boundaries.
+        if len(mentions) <= 36:
+            assignments = group_events(editor, mentions, defer=defer_group)
+        else:
+            try:
+                assignments = group_events(editor, mentions)
+            except ValueError:
+                assignments = {}
+                for start in range(0, len(mentions), 36):
+                    assignments.update(group_events(editor, mentions[start:start+36], defer=defer_group))
+        mentions = [row for row in mentions if row["news_id"] in assignments]
+        assignments = reconcile(editor, review_batch, mentions, assignments, defer_group)
         mentions = [row for row in mentions if row["news_id"] in assignments]
         primary = []
         alternatives = {}
@@ -688,6 +737,7 @@ def review(editor, day):
                     archive_id = match["archive_id"]
                     if archive_id is not None:
                         previous[key] = archive_id
+        check_archive(editor, review_batch, primary, archive, previous, unresolved)
         for key, (main, _) in assignments.items():
             if main in unresolved:
                 defer_group(key, "Не завершена сверка группы с архивом")
@@ -766,23 +816,12 @@ def review(editor, day):
         if not valid_priority(row.get("priority")):
             failed.append(row["news_id"])
             continue
-        card = editor.ask("news-review-card",
-            'Верни {"headline":"заголовок"} или {"headline":"заголовок\\nодно короткое пояснение"}. '
-            'Стадию укажи в первой строке. Вторую добавь только при существенном условии. Без ссылок, '
-            'разметки и служебных сведений. При неподтверждённом событии верни {"blocked":true}.', row,
-            operation="подготовка карточки эксперту")
-        if card.get("blocked"):
-            source = read_evidence(row["source_url"])
-            if source:
-                card = editor.ask("news-review-card",
-                    'Сверь событие и стадию с первоисточником. При подтверждении верни {"headline":"…"} '
-                    'по правилам карточки, иначе {"blocked":true}.', dict(row, source_text=source),
-                    operation="сверка спорной карточки")
-        if card.get("blocked") or not card.get("headline"):
+        headline = prepare_card(editor, row)
+        if not headline:
             failed.append(row["news_id"])
             continue
         try:
-            send_review_card(today.date().isoformat(), row["news_id"], card["headline"])
+            send_review_card(today.date().isoformat(), row["news_id"], headline)
         except HTTPError as exc:
             if exc.code not in (400, 409, 502):
                 raise
@@ -896,12 +935,16 @@ def prepare_publications(editor, rows):
         groups = [[r] for r in selected] if stage == "news-feature-post" else [selected]
         for group in groups:
             task = ('Верни {"posts":[{"sections":[{"topic":"название рубрики","stories":'
-                    '[{"news_id":"…","headline":"…","body":"…","priority":1,"corrected_summary":null,"attachments":'
+                    '[{"news_id":"…","headline":"…","body":"…","people":[],"priority":1,"corrected_summary":null,"attachments":'
                     '[{"file_url":"…","caption":"…"}]}]}]}]}. Включи каждый переданный ID ровно один раз. '
                     'Скопируй priority из записи без пересчёта. При фактической ошибке в реестре верни исправленное '
                     'краткое описание в corrected_summary. Поля содержат простой текст. Уложи весь пост в 4096 знаков '
                     'Telegram, подпись к вложению в 1024. Подбери только материалы из переданной записи. '
-                    'Группируй новости по неповторяющимся рубрикам в порядке номеров. Очерёдность рассчитает программа. Проверь факты по source_text.')
+                    'При первом упоминании человека укажи должность, организацию, имя и фамилию по источнику. '
+                    'В каждой новости перечисли всех упомянутых людей в поле people со значениями name, role, '
+                    'organization в точном написании источника и текста. Если людей нет, верни people=[]. '
+                    'Группируй новости по неповторяющимся рубрикам в порядке номеров. '
+                    'Очередность рассчитает программа. Проверь факты по source_text.')
             draft = editor.ask(stage, task, group, operation="подготовка текста публикации")
             if draft.get("blocked"):
                 raise ValueError("Не подтверждён основной факт публикации")
@@ -926,8 +969,11 @@ def prepare_publications(editor, rows):
                     lines.append("<b><u>" + escape(topic) + "</u></b>")
                     for story in section["stories"]:
                         row = by_id[story["news_id"]]
-                        if not story["headline"].strip() or not story["body"].strip():
-                            raise ValueError("Пустой текст новости")
+                        if not valid_text(story["headline"]) or not story["body"].strip():
+                            raise ValueError("Проверьте язык, заголовок и содержание новости")
+                        source = "\n".join(row.get(k) or "" for k in ("title", "summary", "source_text"))
+                        if not valid_people(story["headline"] + "\n" + story["body"], story.get("people"), source):
+                            raise ValueError("Проверьте должность и организацию спикера для " + row["news_id"])
                         ids.append(row["news_id"])
                         # Only D1 may assign a priority. The model's echo cannot change the queue.
                         priorities.append(row["priority"])

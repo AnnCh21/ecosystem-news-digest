@@ -337,9 +337,19 @@ async function collectNews(request, env) {
 }
 
 // Dispatch accepts one manually selected publication. Telegram and D1 secrets stay in this Worker.
+function editorialLine(line) {
+  // Keep product names and abbreviations in Latin script, but reject English sentences.
+  const words = line.match(/[а-яё]{2,}/giu) || [];
+  if (!words.length || (/\b(?:the|has|have|launch(?:ed|es)|introduce[ds]|announce[ds]|will|for|with|from|is|are)\b/iu.test(line)
+      && (line.match(/[a-z]{2,}/giu) || []).length > words.length)) return false;
+  if (/итогов[а-яё]* заголов|(?:заголовок|пояснение|комментарий|статус|приоритет|обоснование)\s*:|(?:заголовок|новость|событие|факт|информация|источник) не подтвержд|требует(?:ся)? (?:дополнительн[а-яё]* )?проверк|карточк[а-яё]* (?:для )?эксперт|правил[а-яё]* (?:текущего )?этапа|не удалось (?:подтвердить|проверить)|служебн[а-яё]* (?:комментарий|пометк)|недостаточно (?:данных|информации)|news_id|review_date|archive_check|relevance_check|blocked|headline|[<>{}\p{Cf}\p{Cc}\u2028\u2029]/iu.test(line)) return false;
+  if (/^(?:Минфин|Кабмин|Магазин) /u.test(line)) return true;
+  return !/^(?:[А-ЯЁ][а-яё-]+ )?[А-ЯЁ][а-яё-]+(?:ов|ев|ин|ова|ева|ина|ский|ская|енко|чук|ян) (?:допустил|заявил|рассказал|сказал|отметил|сообщил|предложил|оценил|предупредил|спрогнозировал|считает|объяснил|назвал|анонсировал)/u.test(line);
+}
+
 function validHeadline(value) {
   return typeof value === "string" && value.length <= 500 && value.split("\n").length <= 2 &&
-    value.split("\n").every(line => line.trim() === line && line.length) &&
+    value.split("\n").every(line => line.trim() === line && editorialLine(line)) &&
     !/\r|https?:\/\/|<\/?(?:b|i|u)>|\*\*|\p{Extended_Pictographic}/iu.test(value);
 }
 

@@ -70,6 +70,12 @@ class EventGroupTests(unittest.TestCase):
         def answer(stage, prompt, data, **options):
             if isinstance(data, list):
                 return {"rows": [dict(news_id=r["news_id"], summary="Планы банка") for r in data]}
+            if "focus" in data:
+                return {"rows": [dict(news_id=r["news_id"], basis="other_focus", reason="Планы развития сервиса")
+                                 for r in data["focus"]]}
+            if "pairs" in data:
+                return {"rows": [dict(news_id=r["news_id"], result="different", reason="Разные события")
+                                 for r in data["pairs"]]}
             if "requested" in data:
                 return {"rows": [dict(news_id=r["news_id"], relevant=True, companies="ВТБ", source_type="СМИ",
                                       category="ИИ", is_original=False, priority=2, country="Россия", needs_check=False, check_analogs=False,
@@ -176,6 +182,12 @@ class EventGroupTests(unittest.TestCase):
         def answer(stage, prompt, data, **options):
             if isinstance(data, list):
                 return {"rows": [dict(news_id=r["news_id"], summary=r["title"]) for r in data]}
+            if "focus" in data:
+                return {"rows": [dict(news_id=r["news_id"], basis="other_focus", reason="Планы развития сервиса")
+                                 for r in data["focus"]]}
+            if "pairs" in data:
+                return {"rows": [dict(news_id=r["news_id"], result="different", reason="Разные события")
+                                 for r in data["pairs"]]}
             if "requested" in data:
                 return {"rows": [dict(news_id=r["news_id"], relevant=True, companies="участник", source_type="СМИ",
                                       category="событие", is_original=False, priority=2, country="Россия", needs_check=False, check_analogs=False,

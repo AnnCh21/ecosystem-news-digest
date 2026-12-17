@@ -95,7 +95,7 @@ class Qualification(unittest.TestCase):
         def generate(stage, task, data, **kwargs):
             selected = data["sources"] if isinstance(data,dict) else data
             return {"posts":[{"sections":[{"topic":names[int(r["news_id"])],"stories":[
-                dict(news_id=r["news_id"], headline="Тест", body=body, priority=4, attachments=[])]}
+                dict(news_id=r["news_id"], headline="Тест", body=body, people=[], priority=4, attachments=[])]}
                 for r in reversed(selected)]}]}
         editor.ask = generate
         return edition.prepare_publications(editor, list(reversed(rows)))

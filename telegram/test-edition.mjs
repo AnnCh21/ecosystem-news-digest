@@ -110,7 +110,11 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
   }
   assert.equal(await collectAt("09:42:00"),200);
   assert.equal(await collectAt("09:42:01"),400);
-  for (const headline of ["Тест\n\nУсловие","Заголовок\nЕщё\nТекст","🔹 Карточка","а".repeat(501)])
+  for (const headline of ["Тест\n\nУсловие","Заголовок\nЕщё\nТекст","🔹 Карточка","а".repeat(501),
+    "Korean government launched a free national AI service for citizens",
+    "Южная Корея открыла доступ к ИИ\nИтоговый заголовок не подтверждён для карточки эксперту",
+    "Банк открыл сервис\nThis is an English explanation", "Шохин допустил переток средств",
+    "Александр Шохин допустил переток средств", "Банк открыл сервис\nТребуется проверка"])
     await call("card",{news_id:"a",headline},409);
   await call("card",{news_id:"a",headline:"Заголовок карточки\nУсловие подписки."});
   await call("card",{news_id:"a",headline:"Заголовок карточки"});

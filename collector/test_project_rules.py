@@ -64,6 +64,12 @@ class RulesTests(unittest.TestCase):
         def answers(stage, prompt, data, **kwargs):
             if isinstance(data, list):
                 return {"rows": [dict(news_id=r["news_id"], summary=r["news_id"]) for r in data]}
+            if "focus" in data:
+                return {"rows": [dict(news_id=r["news_id"], basis="other_focus", reason="Планы развития сервиса")
+                                 for r in data["focus"]]}
+            if "pairs" in data:
+                return {"rows": [dict(news_id=r["news_id"], result="different", reason="Разные события")
+                                 for r in data["pairs"]]}
             if "requested" in data:
                 return {"rows": [dict(news_id=r["news_id"], companies="C", source_type="СМИ", relevant=True,
                                       category="банк", is_original=False, priority=2, country="Россия", needs_check=False, check_analogs=False,
@@ -281,7 +287,7 @@ class RulesTests(unittest.TestCase):
             rows = payload["sources"] if isinstance(payload,dict) else payload
             ids = [r["news_id"] for r in rows]
             return {"posts":[{"sections":[{"topic":"Телеком-операторы и MVNO","stories":[
-                {"news_id":key,"headline":"Заголовок","body":"Описание","priority":4,"attachments":[]} for key in ids]}]}]}
+                {"news_id":key,"headline":"Заголовок","body":"Описание","people":[],"priority":4,"attachments":[]} for key in ids]}]}]}
         data = [dict(news_id=str(i),rating=rating,priority=4,short_url="https://clck.ru/example",materials=[])
                 for i,rating in enumerate(["Интересно","Очень интересно","Неинтересно"])]
         with patch.object(editor,"ask",side_effect=generate):
