@@ -957,6 +957,38 @@ def short_link(url):
     return link
 
 
+IMAGE_REVIEW = (
+    ' Проверь каждое изображение по самому файлу. Не считай название, URL, текст статьи или '
+    'черновую подпись доказательством содержимого. Исключи заставки, обложки, баннеры, логотипы, '
+    'портреты, стоковые фото и повторы заголовка. Обычное фото телефона с QR-кодом не объясняет оплату. '
+    'Для каждого оставленного изображения добавь в объект вложения поле visual с полями '
+    'kind (interface, diagram, chart, table, infographic или product), decorative (false) и detail. '
+    'В detail запиши конкретную видимую деталь, которая дополняет текст новости. Например, '
+    'назови элементы управления на экране, шаги схемы, подписанные данные или особенности дизайна '
+    'именно этого продукта. Включи эту фразу дословно в caption. Если деталь не видна, '
+    'не добавляет информации или есть сомнения, исключи картинку. Допустимо attachments=[]. '
+    'Для PDF поле visual не нужно. Отсутствие картинки не блокирует проверенный текст.'
+)
+
+
+def informative_image(attachment, story):
+    """Only accept positive visual evidence from the pass that saw the file."""
+    visual = attachment.get("visual")
+    if not isinstance(visual, dict) or visual.get("decorative") is not False:
+        return False
+    if visual.get("kind") not in ("interface", "diagram", "chart", "table", "infographic", "product"):
+        return False
+    caption, detail = attachment.get("caption"), visual.get("detail")
+    if not isinstance(caption, str) or not isinstance(detail, str):
+        return False
+    detail = detail.strip().casefold()
+    if not detail or detail not in caption.casefold() or len(re.findall(r"\w+", detail)) < 2:
+        return False
+    if re.search(r"\b(?:заставк\w*|обложк\w*|иллюстрация к|рекламный баннер|стоковое фото)\b", caption, re.I):
+        return False
+    return detail not in story["headline"].casefold() and detail not in story["body"].casefold()
+
+
 def inspect_attachments(posts, rows):
     sources = {r["news_id"]:r for r in rows}
     media, available = [], set()
@@ -1089,7 +1121,7 @@ def prepare_publications(editor, rows):
                 raise ValueError("Не подтверждён основной факт публикации")
             index_rows([s for p in draft["posts"] for section in p["sections"] for s in section["stories"]], group)
             media, available = inspect_attachments(draft["posts"],group)
-            checked = editor.ask(stage, task + ' Проведи финальную проверку по этапу 5. '
+            checked = editor.ask(stage, task + IMAGE_REVIEW + ' Проведи финальную проверку по этапу 5. '
                                  'Сверь вложения по переданным файлам. Используй только проверенные вложения '
                                  'из available. Факты без подтверждения уточни по тексту источника или убери. '
                                  'Исправь ошибки. Если проверка невозможна, верни {"blocked":true}.',
@@ -1131,6 +1163,8 @@ def prepare_publications(editor, rows):
                                 raise ValueError("Вложение не относится к исходной публикации")
                             if m["file_url"] not in available:
                                 raise ValueError("В посте непроверенное вложение")
+                            if m["kind"] == "image" and not informative_image(a, story):
+                                continue
                             if not a["caption"].strip() or len(a["caption"].encode("utf-16-le")) > 2048:
                                 raise ValueError("Проверьте подпись к вложению")
                             if not any(x["file_url"] == m["file_url"] for x in attachments):

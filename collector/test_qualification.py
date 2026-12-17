@@ -100,6 +100,52 @@ class Qualification(unittest.TestCase):
         editor.ask = generate
         return edition.prepare_publications(editor, list(reversed(rows)))
 
+    def test_decorative_images_and_unsubstantiated_captions_are_omitted(self):
+        story = dict(headline="Банк добавил оплату по QR", body="Оплата доступна в восьми странах.")
+        detail = "выбор валюты перед подтверждением"
+        visual = dict(kind="interface", decorative=False, detail=detail)
+        for attachment in [
+            dict(caption="Amplify Technology запустила платформу Marketplace"),
+            dict(caption="Т-Банк. Иллюстрация к запуску оплаты по QR", visual=dict(visual, detail="оплаты по QR")),
+            dict(caption=detail, visual=dict(visual, decorative=True)),
+            dict(caption=detail, visual=dict(visual, kind="cover")),
+            dict(caption=detail, visual=dict(visual, detail="другая деталь")),
+            dict(caption=story["headline"], visual=dict(visual, detail=story["headline"])),
+            dict(caption=story["body"], visual=dict(visual, detail="в восьми странах")),
+        ]:
+            with self.subTest(attachment=attachment):
+                self.assertFalse(edition.informative_image(attachment, story))
+        self.assertTrue(edition.informative_image(dict(caption=detail, visual=visual), story))
+
+    def test_visual_filter_preserves_text_reports_and_informative_images(self):
+        source = "https://example.org/news"
+        cover, screen, report = [source + x for x in ("/cover.jpg", "/screen.png", "/study.pdf")]
+        files = {cover: b"\xff\xd8\xff", screen: b"\x89PNG\r\n\x1a\n", report: b"%PDF-"}
+        materials = [dict(source_url=source, file_url=u, kind="report" if u == report else "image") for u in files]
+        detail = "переключатель между рублями и юанями"
+        attachments = [dict(file_url=cover, caption="Банк запустил оплату"),
+                       dict(file_url=screen, caption="Банк показал " + detail,
+                            visual=dict(kind="interface", decorative=False, detail=detail)),
+                       dict(file_url=report, caption="Банк опубликовал отчёт о платежах за год")]
+        def generate(stage, task, data, **kwargs):
+            if "media" in kwargs:
+                self.assertIn("visual", task)
+                self.assertEqual(set(data["available"]), set(files))
+                self.assertEqual(sum(m["type"] == "input_image" for m in kwargs["media"]), 2)
+            story = dict(news_id="n", headline="Банк запустил оплату", body="Клиент сканирует код.",
+                         people=[], attachments=attachments)
+            return {"posts": [{"sections": [{"topic": "Платежные технологии", "stories": [story]}]}]}
+        editor = edition.Editor(self.rules)
+        editor.ask = generate
+        with patch.object(edition, "download", side_effect=lambda url: (files[url], url)):
+            for rating in ("Очень интересно", "Интересно"):
+                row = dict(news_id="n", source_url=source, materials=materials, rating=rating,
+                           priority=1, short_url="https://clck.ru/test")
+                post, = edition.prepare_publications(editor, [row])
+                self.assertIn("Клиент сканирует код.", post["html"])
+                self.assertEqual([a["file_url"] for a in post["attachments"]], [screen, report])
+                self.assertNotIn("visual", post["attachments"][0])
+
     def test_saved_priority_and_stable_feature_order(self):
         posts = self.prepare([2,1,1],True)
         self.assertEqual([p["ids"] for p in posts],[["1"],["2"],["0"]])
