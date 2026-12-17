@@ -71,7 +71,8 @@ class EventGroupTests(unittest.TestCase):
             if isinstance(data, list):
                 return {"rows": [dict(news_id=r["news_id"], summary="Планы банка") for r in data]}
             if "focus" in data:
-                return {"rows": [dict(news_id=r["news_id"], basis="other_focus", reason="Планы развития сервиса")
+                return {"rows": [dict(news_id=r["news_id"], basis="other_focus", reason="Планы развития сервиса",
+                                      ai_basis=2, application="Развитие сервиса", quote=r["summary"])
                                  for r in data["focus"]]}
             if "pairs" in data:
                 return {"rows": [dict(news_id=r["news_id"], result="different", reason="Разные события")
@@ -103,7 +104,7 @@ class EventGroupTests(unittest.TestCase):
         written = [c.kwargs["row"] for c in worker.call_args_list if c.args == ("decision",)]
         self.assertEqual([r["news_id"] for r in written], ["db-official", "db-0", "db-1"])
         self.assertTrue(all(r["main_id"] == "db-official" for r in written))
-        self.assertTrue(all(r["priority"] == 2 and r["relevance_reason"] == "Планы развития сервиса" for r in written))
+        self.assertTrue(all(r["priority"] == 2 and r["relevance_reason"].startswith("Планы развития сервиса") for r in written))
         self.assertTrue(all("ВТБ" in r["source_selection_reason"] for r in written))
         self.assertEqual(written[0]["summary"], "Подтверждённые планы ВТБ")
 
@@ -183,7 +184,9 @@ class EventGroupTests(unittest.TestCase):
             if isinstance(data, list):
                 return {"rows": [dict(news_id=r["news_id"], summary=r["title"]) for r in data]}
             if "focus" in data:
-                return {"rows": [dict(news_id=r["news_id"], basis="other_focus", reason="Планы развития сервиса")
+                return {"rows": [dict(news_id=r["news_id"], basis="other_focus", reason="Планы развития сервиса",
+                                      ai_basis=2, application="Развитие сервиса", quote=r["summary"],
+                                      impact="Лимиты международного мобильного трафика")
                                  for r in data["focus"]]}
             if "pairs" in data:
                 return {"rows": [dict(news_id=r["news_id"], result="different", reason="Разные события")

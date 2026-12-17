@@ -18,9 +18,11 @@ from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
 
-from collect import AGENT, COLLECTION_TIME, MSK, WORKER, article, download, public_url, store_file, store_items
+from collect import (AGENT, COLLECTION_TIME, MSK, WORKER, article, article_links, download,
+                     public_url, store_file, store_items)
 from project_rules import ProjectRules
-from editorial_checks import audit_focus, check_archive, reconcile, valid_card, valid_people, valid_text
+from editorial_checks import (archive_mirrors, audit_focus, check_archive, compare_pairs, mirror_key, reconcile,
+                              split_mirrors, valid_card, valid_people, valid_text)
 
 REVIEW_CUTOFF = clock_time(16, 30)
 PUBLICATION_TIME = clock_time(16, 39)
@@ -121,6 +123,7 @@ def expand_search(editor, snapshot, path):
     end = datetime.fromisoformat(snapshot["window_end"])
     start = end - timedelta(days=1)
     known = {r["source_url"] for r in snapshot["items"]}
+    known_paths = {key for u in known if (key := mirror_key(u))}
     search_data = dict(start=start.isoformat(), end=end.isoformat(), known_titles=[r["title"] for r in snapshot["items"]])
     try:
         found = editor.ask("news-search",
@@ -140,7 +143,7 @@ def expand_search(editor, snapshot, path):
     items = []
     for candidate in found["publications"]:
         url = candidate["url"]
-        if url in known or url not in found["visited"] or not public_url(url, url):
+        if url in known or url not in found["visited"] or not public_url(url, url) or mirror_key(url) in known_paths:
             continue
         try:
             publication = article(url)
@@ -151,6 +154,8 @@ def expand_search(editor, snapshot, path):
                 or not publication["summary"] or publication["source_url"] in known):
             continue
         known.add(publication["source_url"])
+        if key := mirror_key(publication["source_url"]):
+            known_paths.add(key)
         publication.update(published_at=published.isoformat(), category=candidate["category"],
                            companies=candidate["companies"], materials=publication["materials"][:4])
         items.append(publication)
@@ -175,7 +180,12 @@ def evidence(url):
         raise ValueError("Источник не предоставил текст публикации")
     for tag in block.select("script, style, nav, footer, header, form"):
         tag.decompose()
-    return block.get_text(" ", strip=True)[:22000]
+    text = block.get_text(" ", strip=True)[:22000]
+    if urlsplit(address).hostname == "t.me":
+        links = article_links(block, address)
+        if links:
+            text += "\nСсылки в посте:\n" + "\n".join(links[:12])
+    return text
 
 
 def registry(queue, day):
@@ -207,6 +217,9 @@ def review_batch(editor, stage, operation, task, rows, *, field=None, validate=N
         expected = [row["news_id"] for row in group]
         prompt = (task + "\nВерни ровно одну строку для каждого из этих news_id: "
                   + json.dumps(expected) + ". Скопируй ID без изменений.")
+        retry_errors = {key: errors[key] for key in expected if key in errors}
+        if retry_errors:
+            prompt += "\nИсправь ошибки прошлого ответа: " + json.dumps(retry_errors, ensure_ascii=False)
         data = {field: group, **context} if field else group
         try:
             answer = editor.ask(stage, prompt, data, operation=operation)
@@ -354,58 +367,103 @@ def group_events(editor, mentions, *, defer=None):
     raise ValueError("Группировка событий: не подтверждено распределение всех ID по непересекающимся группам")
 
 
-def find_originals(editor, events, end):
-    """Look beyond collected URLs and check the actual publisher page against the event."""
+def group_release(editor, mentions, defer):
+    """Retry failed partitions on smaller sets before isolating unresolved pairs."""
+    try:
+        return group_events(editor, mentions)
+    except ValueError:
+        if len(mentions) == 2:
+            left, right = mentions
+            a, b, result = next(compare_pairs(editor, review_batch, [(left, right)]))
+            if result.get("result") == "different":
+                return {key: (key, result["reason"]) for key in (a, b)}
+            if result.get("result") == "same":
+                main = a if result["main"] == "left" else b
+                if bool(left.get("is_original")) != bool(right.get("is_original")):
+                    main = a if left.get("is_original") else b
+                return {key: (main, result["reason"]) for key in (a, b)}
+            for row in mentions:
+                defer(row["news_id"], "Не подтверждено сравнение двух публикаций")
+            return {}
+    # Keep potentially related rows adjacent. Reconcile across every split afterwards.
+    ordered = sorted(mentions, key=lambda r: (r.get("companies") or "", r.get("title") or ""))
+    size = min(18, (len(ordered) + 1) // 2)
+    assignments = {}
+    for start in range(0, len(ordered), size):
+        assignments.update(group_release(editor, ordered[start:start + size], defer))
+    return assignments
+
+
+def find_originals(editor, events, end, *, references=None):
+    """Check attribution independently of publication eligibility and retain older evidence."""
     found, reasons = {}, {}
     start = end - timedelta(days=1)
-    for offset in range(0, len(events), 6):
-        batch = events[offset:offset + 6]
+
+    def search(batch, retry=True):
         try:
             response = editor.ask("news-qualification",
-                'Найди первоисточник каждого события, включая одиночные пересказы. Открой публикации, '
-                'проследи ссылки и атрибуцию до оригинала. Если ссылки нет, ищи на официальных площадках '
-                'участника по спикеру, цитате или названию события. Учитывай собственные интервью и исследования. '
+                'Найди первоисточник каждого события, включая одиночные пересказы. Проверь ссылки из '
+                'source_links и пройди от статьи до автора исследования, документа или участника. '
+                'Если ссылки нет, ищи по спикеру, цитате или названию события. Открой оригинал даже '
+                'при более ранней дате для проверки фактов. Не подменяй запуск пересказом. '
                 'Верни {"rows":[{"news_id":"ID события","url":"прямая ссылка или null"}]}. '
                 'Для каждого события посети конкретную страницу. При отсутствии подтверждения укажи null.',
                 {"events": batch}, search=True, operation="поиск первоисточников")
-            results = index_rows(response["rows"], batch)
-            visited = {public_url(u, u) for u in response["visited"]}
+            answers = response["rows"]
+            visited = {public_url(u, u) for u in response["visited"] if isinstance(u, str)}
+            if not isinstance(answers, list):
+                raise ValueError
         except (SearchExpansionError, KeyError, TypeError, ValueError):
-            reasons.update({r["news_id"]: "Поиск первоисточника не завершён" for r in batch})
-            continue
+            answers, visited = [], set()
         for event in batch:
             key = event["news_id"]
-            raw_url = results[key].get("url")
+            matches = [r for r in answers if isinstance(r, dict) and r.get("news_id") == key]
+            if len(matches) != 1 or "url" not in matches[0]:
+                if retry and len(batch) > 1:
+                    search([event], False)
+                else:
+                    reasons[key] = "Поиск первоисточника не завершён"
+                continue
+            raw_url = matches[0]["url"]
             url = public_url(raw_url, raw_url) if isinstance(raw_url, str) else ""
             reasons[key] = "Поиск не подтвердил доступный первоисточник"
-            if not url or url not in visited:
+            if not url or url not in visited or len(url) > 2048:
                 continue
             try:
                 page = article(url)
                 published = page.pop("published")
-                if (not published or not start <= published < end or not 0 < len(page["title"]) <= 1500
-                        or not page["summary"]):
-                    reasons[key] = "Не подтверждены текст первоисточника или время публикации в окне"
+                if ((published and published >= end) or not text_field(page["title"], 1500)
+                        or not page["summary"] or not text_field(page["source_url"], 2048)):
+                    reasons[key] = "Не подтверждены текст или дата первоисточника"
                     continue
                 checked = editor.ask("news-qualification",
                     'Сверь событие с найденной страницей по издателю, атрибуции, участникам, действию и стадии. '
-                    'Подтверди, только если это самостоятельная публикация участника, автора документа, '
-                    'исследования или собственного интервью именно об этом событии. Для подтверждения нужны '
-                    'сведения самой страницы. Верни {"confirmed":true,"summary":"проверенное описание на русском",'
+                    'Подтверди только самостоятельную публикацию участника, автора документа, исследования '
+                    'или собственного интервью об этом событии. Для исследования сохрани вывод с данными '
+                    'самой страницы. Верни {"confirmed":true,"summary":"проверенное описание на русском",'
                     '"source_type":"тип первоисточника","reason":"автор и общий факт"}. При несовпадении '
                     'или недостатке данных верни {"confirmed":false}.',
                     {"event": event, "page": page, "source_text": evidence(page["source_url"])},
                     operation="проверка найденного первоисточника")
-            except (OSError, HTTPException, ValueError):
+            except (OSError, HTTPException, ValueError, KeyError, TypeError):
                 reasons[key] = "Не удалось прочитать или проверить первоисточник"
                 continue
             if (not isinstance(checked, dict) or checked.get("confirmed") is not True or
-                    not all(isinstance(checked.get(f), str) and 0 < len(checked[f].strip()) <= 4000
-                            for f in ("summary", "source_type", "reason"))):
+                    not all(text_field(checked.get(f)) for f in ("summary", "source_type", "reason"))):
+                continue
+            if not published or published < start:
+                # An earlier source can prove a fact, never the date of a new event.
+                timing = "до начала окна" if published else "без точного времени"
+                reasons[key] = f'Для проверки фактов использован оригинал {timing} — {page["source_url"]}'
+                if references is not None:
+                    references[key] = (page["source_url"], checked["summary"])
                 continue
             page.update(published_at=published.isoformat(), summary=checked["summary"], materials=page["materials"][:4],
                         companies=event["companies"][:1500], category=event["category"][:1500])
             found[key] = (page, checked["source_type"], checked["reason"])
+
+    for offset in range(0, len(events), 6):
+        search(events[offset:offset + 6])
     return found, reasons
 
 
@@ -464,6 +522,11 @@ def validate_decision(item, allowed, *, provisional=False):
         raise ValueError("неверные признаки проверки или первоисточника")
     if not text_field(item["relevance_reason"]):
         raise ValueError("требуется обоснование релевантности")
+    # A list of named organizations is unambiguous; missing data on a rejection is allowed.
+    if isinstance(item["companies"], list) and all(text_field(c, 1500) for c in item["companies"]):
+        item["companies"] = ", ".join(dict.fromkeys(c.strip() for c in item["companies"]))
+    if item["companies"] is None and item["relevant"] is not True:
+        item["companies"] = ""
     for field in ("country", "companies", "category", "event_type", "source_type"):
         if not text_field(item[field], 1500 if field in ("companies", "category") else 4000,
                           blank=item["relevant"] is not True):
@@ -500,6 +563,8 @@ def qualify(editor, facts, database_ids, summaries, day, *, fingerprints=None):
         'вне направлений допустима пустая строка. Не путай рубрику, категорию и инфоповод. '
         'Определи основной сюжет. Исключи продвижение доступной функции и стандартное предложение '
         'без новой механики, сохрани специальные основания для карт. В обосновании назови изменение. '
+        'Исправляй категорию по действию пользователя, учитывай результаты исследований. Для Telegram '
+        'с неполным изложением ключевого результата запроси проверку по ссылкам source_links. '
         'Сначала проверь основания приоритета 4, затем остальные по пп. 1.1–1.3. '
         'priority – целое число 1–4, для отклонённого вне фокуса null. Стоп-слова проверяй в контексте. '
         'is_original=true только у подтверждённой публикации автора. Пересказ сам по себе не основание отказа. '
@@ -520,7 +585,9 @@ def qualify(editor, facts, database_ids, summaries, day, *, fingerprints=None):
                 continue
             item = {k: result[key][k] for k in (*DECISION_FIELDS, "news_id")}
             result[key] = item
-            if (not row["source_text"] or item["needs_check"] or item["check_analogs"]
+            research_link = row.get("source_links") and re.search(
+                r"исследован|опрос|рейтинг|зафиксировал|кто чаще", row.get("title", "") + " " + row.get("summary", ""), re.I)
+            if (not row["source_text"] or item["needs_check"] or item["check_analogs"] or research_link
                     or row.get("relevance_check") == "Требуется проверка"):
                 verify.append(row)
             else:
@@ -536,34 +603,41 @@ def qualify(editor, facts, database_ids, summaries, day, *, fingerprints=None):
                 raise ValueError("Запись уже обработана, обновите очередь")
             source = read_evidence(row["source_url"]) or row["source_text"]
             row.update(source_text=source, source_excerpt=source[:3500])
+            problem = ""
             for attempt in range(2):
                 try:
                     retry = editor.ask("news-qualification", task +
-                        ' Это заключительная проверка. Повторно ищи первоисточники и подтверждающие документы, '
+                        ' Это заключительная проверка. Проверь ссылки source_links, затем автора. '
+                        'Возьми вывод исследования из полного текста, включая лидирующую группу или динамику. '
+                        'Ранний оригинал может подтверждать факт, не переопределяй дату пересказа. Повторно ищи первоисточники, '
                         'при необходимости российские аналоги по конкретному действию клиента на дату события. '
                         'Укажи проверенный факт сравнения и прямую ссылку в relevance_reason. Пустая выдача '
                         'не доказывает отсутствия аналогов. Если условие не подтверждено, верни relevant=false '
                         'с причиной. Верни окончательный результат, needs_check=false и check_analogs=false. '
                         'В строку добавь проверенное summary со стадией и evidence_url с адресом проверенной '
                         'страницы. Не меняй ID или исходный заголовок.',
-                        {"requested": [row], "event_types": allowed, "check": reason, "previous": item},
+                        {"requested": [row], "event_types": allowed, "check": reason, "previous": item,
+                         "correction": problem},
                         search=True, operation="повторная проверка фактов и российских аналогов")
                     resolved = index_rows(retry["rows"], [row])[key]
                     validate_decision(resolved, allowed)
                     check_summary(resolved)
-                    if resolved["relevant"] and (not source or item["check_analogs"]):
+                    if resolved["relevant"] and (not source or item["check_analogs"] or row.get("source_links")):
                         url = resolved.get("evidence_url")
                         if not text_field(url, 2048) or url not in retry["visited"]:
+                            if row.get("source_links"):
+                                raise ValueError("Проверь ссылку на источник из поста")
                             resolved.update(relevant=False, priority=None, is_original=False,
                                 relevance_reason="Не подтверждён источник для проверки условия. " + reason[:1800])
                         elif url not in resolved["relevance_reason"]:
                             resolved["relevance_reason"] += " " + url
                     validate_decision(resolved, allowed)
                     break
-                except (ValueError, KeyError, TypeError, SearchExpansionError):
+                except (ValueError, KeyError, TypeError, SearchExpansionError) as exc:
+                    problem = str(exc)[:180] if type(exc) is ValueError else "Проверь структуру ответа и ссылки"
                     continue
             else:
-                mark_pending(day, database_ids, key, "Нет корректного решения после повторной проверки")
+                mark_pending(day, database_ids, key, "Нет решения после повторной проверки — " + problem)
                 continue
             row["summary"] = summaries[key]["summary"] = resolved["summary"]
             decisions[key] = {k: resolved[k] for k in (*DECISION_FIELDS, "news_id")}
@@ -603,12 +677,19 @@ def resume_inputs(editor, pending, database_ids, day):
         group = sources[start:start + 8]
         for row in group:
             row["source_text"] = read_evidence(row["source_url"])
+            if urlsplit(row["source_url"]).hostname == "t.me":
+                _, _, linked = row["source_text"].partition("\nСсылки в посте:\n")
+                if linked:
+                    row["source_links"] = list(dict.fromkeys([*row.get("source_links", []),
+                        *(u for u in linked.splitlines() if public_url(u, u) == u)]))
         batch = [r for r in group if r["news_id"] not in summaries]
         if not batch:
             continue
         checked = review_batch(editor, "news-search", "проверка описаний",
             'Для каждого ID верни {"rows":[{"news_id":"…","summary":"…"}]}. '
-            "Проверь исходное описание и сохрани только подтверждённые сведения. Укажи конкретное действие "
+            "Для исследования передай фактический вывод, группу лидеров, период, охват и базу сравнения, "
+            "если они установлены. Не подменяй результат определением сервиса. Ссылки source_links служат "
+            "ориентиром для проверки, не доказательством. Сохрани только подтверждённые сведения. Укажи конкретное действие "
             "и его стадию, участников, объект, место и отличительные детали события. Для каждого названного человека сохрани подтверждённые должность и организацию.",
             batch, validate=check_summary, defer=lambda key, reason: mark_pending(day, database_ids, key, reason))
         summaries.update(checked)
@@ -623,6 +704,7 @@ def resume_inputs(editor, pending, database_ids, day):
 
 def prepare_card(editor, row):
     task = (
+        'В исследовании отрази главный вывод, например кто чаще пользуется сервисом, а не его определение. '
         'Верни {"headline":"заголовок\\nнеобязательное пояснение","people":[]}. Обе строки по-русски, '
         'без ссылок, разметки и служебных сведений. Стадию укажи в первой строке. Для каждого '
         'упомянутого человека добавь в people {"name":"Имя Фамилия","role":"должность",'
@@ -650,7 +732,7 @@ def prepare_card(editor, row):
     return None
 
 
-def review(editor, day):
+def review(editor, day, source_links=None):
     pending = registry("pending", day)
     archive = registry("archive", day) if pending else []
     print(f"Квалификация за {day}: кандидатов в очереди {len(pending)}, в архиве {len(archive)}.", flush=True)
@@ -662,39 +744,45 @@ def review(editor, day):
                 key = f"{prefix}{number}"
                 database_ids[key] = row["news_id"]
                 group[number - 1] = dict(row, news_id=key)
-        facts, decisions, summaries = resume_inputs(editor, pending, database_ids, day)
+        candidates, mirrors = split_mirrors(pending)
+        print(f"Зеркал одной статьи до проверки моделью: {len(mirrors)}.", flush=True)
+        for row in candidates:
+            links = (source_links or {}).get(row["source_url"])
+            if links:
+                row["source_links"] = links
+        facts, decisions, summaries = resume_inputs(editor, candidates, database_ids, day)
         next_date = review_date(day) if decisions else day
-        deferred = {r["news_id"] for r in pending} - decisions.keys()
+        deferred = {r["news_id"] for r in candidates} - decisions.keys()
 
         def defer_group(key, reason):
             mark_pending(day, database_ids, key, reason)
             deferred.add(key)
             del decisions[key]
 
+        # Rebuild evidence for cached approvals, especially Telegram posts resumed without a snapshot.
+        for row in facts:
+            if decisions[row["news_id"]]["relevant"] and not row.get("source_excerpt"):
+                source = read_evidence(row["source_url"])
+                row["source_excerpt"] = source[:3500]
+                if urlsplit(row["source_url"]).hostname == "t.me" and not row.get("source_links"):
+                    row["source_links"] = source.partition("\nСсылки в посте:\n")[2].splitlines()
         audit_focus(editor, review_batch, facts, decisions, defer_group)
+        research = {r["news_id"] for r in facts if r.get("research_finding")}
         mentions = []
         for row in facts:
             if row["news_id"] in deferred:
                 continue
             key = row["news_id"]
             item = decisions[key]
+            summaries[key]["summary"] = row["summary"]
             item["main_id"] = key
             item["source_selection_reason"] = None
             if item["relevant"]:
                 mentions.append({**{k: row.get(k) for k in ("news_id", "source_url", "published_at", "title", "summary")},
+                                 "source_links": row.get("source_links", []),
                                  "companies": item["companies"], "source_type": item["source_type"],
                                  "category": item["category"], "is_original": item["is_original"]})
-        # Preserve the full-window semantic comparison. Fall back to smaller groups
-        # if a large response is incomplete, then audit across all batch boundaries.
-        if len(mentions) <= 36:
-            assignments = group_events(editor, mentions, defer=defer_group)
-        else:
-            try:
-                assignments = group_events(editor, mentions)
-            except ValueError:
-                assignments = {}
-                for start in range(0, len(mentions), 36):
-                    assignments.update(group_events(editor, mentions[start:start+36], defer=defer_group))
+        assignments = group_release(editor, mentions, defer_group)
         mentions = [row for row in mentions if row["news_id"] in assignments]
         assignments = reconcile(editor, review_batch, mentions, assignments, defer_group)
         mentions = [row for row in mentions if row["news_id"] in assignments]
@@ -712,9 +800,13 @@ def review(editor, day):
                 alternatives.setdefault(main, []).append(row)
         for row in primary:
             row["other_titles"] = [r["title"] for r in alternatives.get(row["news_id"], [])]
-        print(f"Релевантных публикаций: {len(mentions)}, событий: {len(primary)}, "
+            row["source_links"] = list(dict.fromkeys(
+                url for mention in [row, *alternatives.get(row["news_id"], [])]
+                for url in mention.get("source_links", [])))
+        print(f"Релевантных публикаций без зеркал: {len(mentions)}, событий: {len(primary)}, "
               f"повторов внутри выпуска: {len(mentions) - len(primary)}.", flush=True)
-        previous = {}
+        previous = archive_mirrors(mentions, archive)
+        previous = {assignments[key][0]: archived for key, archived in previous.items()}
         unresolved = set()
         for offset in range(0,len(archive),50):
             history = archive[offset:offset+50]
@@ -741,6 +833,10 @@ def review(editor, day):
         for key, (main, _) in assignments.items():
             if main in unresolved:
                 defer_group(key, "Не завершена сверка группы с архивом")
+        for key, representative in mirrors.items():
+            if representative in deferred:
+                mark_pending(day, database_ids, key, "Требуется проверка основной версии статьи")
+                deferred.add(key)
         if deferred:
             message = f"За {day} требуют проверки {len(deferred)} из {len(pending)} публикаций."
             print("::warning::" + message, flush=True)
@@ -750,24 +846,37 @@ def review(editor, day):
         events = [dict(r, other_urls=[a["source_url"] for a in alternatives.get(r["news_id"], [])])
                   for r in primary if r["news_id"] not in previous and r["news_id"] not in unresolved and not r["is_original"]]
         end = datetime.combine(date.fromisoformat(day), COLLECTION_TIME, MSK)
-        found, reasons = find_originals(editor, events, end)
+        references = {}
+        found, reasons = find_originals(editor, events, end, references=references)
+        archived_ids = {r.get("source_url"): r["news_id"] for r in archive}
+        verified = [{"news_id": k, "source_url": url} for k, (url, _) in references.items()]
+        verified.extend(dict(page, news_id=k) for k, (page, _, _) in found.items())
+        previous.update(archive_mirrors(verified, archive))
+        for entry in verified:
+            if entry["source_url"] in archived_ids:
+                previous[entry["news_id"]] = archived_ids[entry["source_url"]]
+        found = {key: value for key, value in found.items() if key not in previous}
+        for key, (url, summary) in references.items():
+            # Do not drop the verified finding when the original is a shorter announcement.
+            if key not in previous and key not in research:
+                summaries[key]["summary"] = summary
         promoted = {}
         if found:
             pages = {page["source_url"]: page for page, _, _ in found.values()}
             store_items(end.isoformat(), list(pages.values()), verify_urls=())
             pending_ids = {r["source_url"]: r["news_id"] for r in registry("pending", day)}
-            archived_ids = {r.get("source_url"): r["news_id"] for r in archive}
             local_ids = {v: k for k, v in database_ids.items()}
             for key, (page, source_type, reason) in found.items():
                 url = page["source_url"]
-                if url in archived_ids:
-                    previous[key] = archived_ids[url]
-                    continue
                 if url not in pending_ids:
                     reasons[key] = "Первоисточник уже зарегистрирован вне текущей очереди"
                     continue
                 db_id = pending_ids[url]
                 target = local_ids.get(db_id)
+                target = mirrors.get(target, target)
+                if target in decisions and not decisions[target]["relevant"]:
+                    reasons[key] = "Найденный источник отклонён при самостоятельной проверке"
+                    continue
                 if target in deferred:
                     reasons[key] = "Первоисточник ожидает отдельной проверки"
                     continue
@@ -780,7 +889,7 @@ def review(editor, day):
                     local_ids[db_id] = target
                 decisions[target] = dict(decisions[key], main_id=target, source_type=source_type,
                                          is_original=True, source_selection_reason=reason)
-                summaries[target] = {"summary": page["summary"]}
+                summaries[target] = {"summary": summaries[key]["summary"] if key in research else page["summary"]}
                 promoted[key] = (target, reason)
         for item in decisions.values():
             if not item["relevant"]:
@@ -793,6 +902,14 @@ def review(editor, day):
                 item["main_id"], item["source_selection_reason"] = promoted[main]
             elif main in reasons:
                 item["source_selection_reason"] = (reasons[main] + ". " + item["source_selection_reason"])[:4000]
+        # Copy only after archive matching and promotion so a mirror never points at another duplicate.
+        for key, representative in mirrors.items():
+            if key in deferred:
+                continue
+            item = decisions[representative]
+            decisions[key] = dict(item, news_id=key,
+                                  main_id=item["main_id"] if item["relevant"] else key)
+            summaries[key] = summaries[representative]
         # Save canonical records first so interrupted retries can use them as archive references.
         for key, item in sorted(decisions.items(), key=lambda pair: pair[1]["main_id"] != pair[0]):
             saved = worker("decision", day=day, row=dict(item, news_id=database_ids[key],
@@ -1093,7 +1210,9 @@ def main():
                 if status.get("manual_day") != day or status.get("manual_open") is not True:
                     raise ValueError("Ручной отбор не подтверждён")
                 print("Перед квалификацией D1", status["counts"], flush=True)
-            review(editor, day)
+            links = {} if args.pending_date else {
+                r["source_url"]: r["source_links"] for r in snapshot["items"] if r.get("source_links")}
+            review(editor, day, links)
             if day == MANUAL_DAY:
                 print("После квалификации D1", worker("manual-status", day=day)["counts"], flush=True)
         elif args.stage == "final":

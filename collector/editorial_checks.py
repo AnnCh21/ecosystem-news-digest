@@ -2,6 +2,43 @@
 from collections import Counter, defaultdict
 from itertools import combinations
 import re
+from urllib.parse import urlsplit
+
+from collect import public_url
+
+
+def mirror_key(url):
+    """Only collapse dated CNews article paths, never sites generally or content parameters."""
+    url = public_url(url, url) if url else ""
+    parts = urlsplit(url)
+    host, path = parts.hostname or "", parts.path.rstrip("/")
+    if ((host == "cnews.ru" or host.endswith(".cnews.ru")) and not parts.query
+            and re.fullmatch(r"/news/(?:line|top)/\d{4}-\d{2}-\d{2}_[^/]+", path)):
+        return path
+    return None
+
+
+def split_mirrors(pending):
+    representatives, mirrors, by_path = [], {}, {}
+    for row in pending:
+        key = mirror_key(row.get("source_url"))
+        if key and key in by_path:
+            mirrors[row["news_id"]] = by_path[key]
+        else:
+            representatives.append(row)
+            if key:
+                by_path[key] = row["news_id"]
+    return representatives, mirrors
+
+
+def archive_mirrors(primary, archive):
+    saved = {}
+    for row in archive:
+        path = mirror_key(row.get("source_url"))
+        if path:
+            saved.setdefault(path, row["news_id"])
+    return {row["news_id"]: saved[path] for row in primary
+            if (path := mirror_key(row["source_url"])) in saved}
 
 
 def signals(row):
@@ -127,6 +164,45 @@ def check_archive(editor, review_batch, primary, history, previous, unresolved):
     unresolved.difference_update(previous)
 
 
+def focus_requirements(row, decision):
+    event = decision.get("event_type", "").lower()
+    category = decision.get("category", "")
+    title = row.get("title", "")
+    text = title + " " + (row.get("summary") or "")
+    checks = []
+    if "исследован" in event or re.search(r"исследовани|опросил|кто чаще|по данным опроса|зафиксировал[аи]? (?:рост|снижени)", text, re.I):
+        checks.append("research")
+    if "законодат" in event or re.search(r"законопроект|госдум|минпромторг|закон о\b", text, re.I):
+        checks.append("regulation")
+    if re.search(r"\b(?:ИИ|AI)\b|искусственн\w* интеллект|нейросет", title + " " + category, re.I):
+        checks.append("ai")
+    return checks
+
+
+def service_category(row, supplied):
+    """Resolve two unambiguous service actions, leave mixed/other subjects to the editor."""
+    text = (row.get("title", "") + " " + row.get("summary", "")).lower().replace("ё", "е")
+    if (re.search(r"брокерск\w* счет|\bиис\b", text) and "налог" in text
+            and re.search(r"планируем\w* к оплате|удержанн\w* налог|предстоящ\w* налог|раздел .налог", text)
+            and not re.search(r"оплатить налог|уплатить налог|оплат[ау] налог", text)):
+        return "Инвестиции и брокерские сервисы"
+    if (re.search(r"авторизац|вход|войти", text) and re.search(r"\bid\b", text)
+            and re.search(r"wi[\s‑-]?fi", text) and not re.search(r"биометр|по лицу|по отпечатку", text)):
+        return "Цифровая идентификация"
+    return supplied
+
+
+def normalized(value):
+    return " ".join(value.casefold().replace("ё", "е").split())
+
+
+def require_fact(item, field):
+    value = item.get(field)
+    if not isinstance(value, str) or len(value.split()) < 2 or len(value) > 600:
+        raise ValueError(f"Уточни поле {field} по источнику")
+    return value.strip()
+
+
 FOCUS_TASK = (
     'Независимо проверь основной сюжет по ограничениям. Для каждого ID верни '
     '{"rows":[{"news_id":"…","basis":"…","reason":"конкретный факт и критерий"}]}. '
@@ -138,42 +214,93 @@ FOCUS_TASK = (
     'смена тарифа или образца банкнот), off_topic (включая электроэнергетику и РусГидро, '
     'ассортимент сетей, размер туристического сбора, форматы отчётности, обнаружение вредоносных '
     'моделей без внедрения новой защиты). Само упоминание платежей или ИИ недостаточно. '
-    'Не используй other_focus для обычного банковского продукта. Для mechanism и card_series '
-    'добавь поле quote с точным фрагментом summary или source_excerpt, подтверждающим изменение. '
-    'Применяй специальные основания и остальные ограничения. При нехватке фактов верни unknown.')
+    'Не используй other_focus для обычного банковского продукта. Для каждой положительной оценки '
+    'пройди все проверки checks и добавь поля в эту же строку. Если category ошибочна, верни '
+    'corrected_category по основной функции клиента. Для research верни finding — точную цитату '
+    'с главным результатом из summary или source_excerpt, например лидирующий сегмент аудитории '
+    'или изменение доли, а не факт проведения исследования. Для regulation или basis=regulation '
+    'укажи impact (норма, конкретная услуга и прямое последствие). Размер штрафа, маркировка и '
+    'описание товара без изменения фокусной услуги — off_topic. Для ai назови ai_basis (число '
+    '1–5 из раздела 6.1) и application (действие, результат или новое поручение). Сохраняй '
+    'учёт агентов, прикладных сценариев и исследований без квот. Для mechanism, card_series, '
+    'regulation и ai добавь quote с точным фрагментом summary или source_excerpt. '
+    'При нехватке фактов верни unknown. Для отказа и unknown достаточно basis и reason.')
 
 
 def audit_focus(editor, review_batch, facts, decisions, defer):
-    rows = [{k: r.get(k) for k in ("news_id", "title", "summary", "source_url", "source_excerpt")}
-            for r in facts if decisions[r["news_id"]]["relevant"]]
+    rows = []
+    originals = {r["news_id"]: r for r in facts}
+    for key, r in originals.items():
+        decision = decisions[key]
+        if decision["relevant"]:
+            row = {k: r.get(k) for k in ("news_id", "title", "summary", "source_url", "source_excerpt")}
+            row.update(category=decision.get("category", ""), checks=focus_requirements(r, decision))
+            rows.append(row)
     by_id = {r["news_id"]: r for r in rows}
     include = ("mechanism", "card_series", "market", "regulation", "other_focus")
     reject = ("promotion", "standard", "off_topic")
+
     def validate(item):
         if (item.get("basis") not in (*include, *reject, "unknown")
                 or not isinstance(item.get("reason"), str) or not item["reason"].strip()
                 or len(item["reason"]) > 1000):
             raise ValueError("Нет проверяемого основания")
-        if item["basis"] in ("mechanism", "card_series"):
-            quote = item.get("quote")
-            row = by_id[item["news_id"]]
-            if (not isinstance(quote, str) or len(quote.split()) < 2
-                    or not any(quote in (row.get(k) or "") for k in ("summary", "source_excerpt"))):
-                raise ValueError("Новизна не подтверждена цитатой")
+        if item["basis"] not in include:
+            return
+        row = by_id[item["news_id"]]
+        checks = row["checks"]
+        correction = item.get("corrected_category")
+        if correction is not None and (not isinstance(correction, str) or len(correction) > 500):
+            raise ValueError("Проверь категорию")
+        if "regulation" in checks or item["basis"] == "regulation":
+            require_fact(item, "impact")
+        if "ai" in checks:
+            if type(item.get("ai_basis")) is not int or not 1 <= item["ai_basis"] <= 5:
+                raise ValueError("Требуется номер основания ИИ по п. 6.1")
+            require_fact(item, "application")
+        fields = []
+        if item["basis"] in ("mechanism", "card_series", "regulation") or {"ai","regulation"}.intersection(checks):
+            fields.append("quote")
+        if "research" in checks:
+            fields.append("finding")
+        for field in fields:
+            fragment = require_fact(item, field)
+            if not any(normalized(fragment) in normalized(row.get(k) or "") for k in ("summary", "source_excerpt")):
+                raise ValueError(f"Поле {field} должно дословно совпадать с источником")
+            if field == "finding" and re.fullmatch(r".{0,65}(?:пров[её]л[аи]?|опубликовал[аи]?) (?:результаты )?(?:исследование|опроса?)\.?", fragment, re.I):
+                raise ValueError("Приведи вывод исследования, а не факт его публикации")
+
     for start in range(0, len(rows), 12):
         answers = review_batch(editor, "news-qualification", "контроль основного события",
                                FOCUS_TASK, rows[start:start + 12], field="focus", validate=validate, defer=defer)
         for key, result in answers.items():
+            decision = decisions[key]
             if result["basis"] == "unknown":
                 defer(key, result["reason"])
-            elif result["basis"] in reject:
-                decisions[key].update(relevant=False, priority=None, relevance_reason=result["reason"])
-            elif result["basis"] in ("mechanism", "card_series"):
-                original = decisions[key]["relevance_reason"]
-                # Preserve the original reasoning, in particular links to comparisons with local products.
-                addition = " Подтверждение изменения — " + result["quote"]
-                if len((original + addition).encode("utf-16-le")) <= 8000:
-                    decisions[key]["relevance_reason"] = original + addition
+                continue
+            if result["basis"] in reject:
+                decision.update(relevant=False, priority=None, relevance_reason=result["reason"])
+                continue
+            row = originals[key]
+            fields = by_id[key]["checks"]
+            category = (result.get("corrected_category") or "").strip() or by_id[key]["category"]
+            decision["category"] = service_category(row, category)
+            if "research" in fields:
+                finding = result["finding"].strip()
+                row["research_finding"] = finding
+                if normalized(finding) not in normalized(row["summary"]):
+                    row["summary"] = finding + " " + row["summary"][:1300]
+            notes = []
+            if "regulation" in fields or result["basis"] == "regulation":
+                notes.append(result["impact"])
+            if "ai" in fields:
+                notes.append(f'Основание ИИ {result["ai_basis"]}. {result["application"]}')
+            if result["basis"] in ("mechanism", "card_series"):
+                notes.append("Подтверждение изменения — " + result["quote"])
+            for note in notes:
+                extended = decision["relevance_reason"] + " " + note
+                if len(extended.encode("utf-16-le")) <= 8000:
+                    decision["relevance_reason"] = extended
 
 
 INTERNAL = re.compile(

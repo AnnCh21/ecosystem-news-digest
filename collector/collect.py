@@ -832,6 +832,20 @@ def web_source(src, start, end, patterns, coverage=None):
     return in_window, notes
 
 
+def article_links(body, post_url):
+    """Extract targets hidden under anchor labels without following arbitrary links."""
+    links = {}
+    for a in body.select("a[href]"):
+        url = public_url(post_url, a["href"])
+        if not url or len(url) > 2048 or urlsplit(url).hostname in ("t.me", "telegram.me"):
+            continue
+        path = urlsplit(url).path
+        if (path == "/" and not urlsplit(url).query) or re.search(r"\.(?:pdf|jpe?g|png|gif|zip|mp4)$", path, re.I):
+            continue
+        links[url] = None
+    return list(links)
+
+
 def telegram_source(src, start, end, coverage=None):
     coverage = coverage or Coverage()
     url, handle = src["url"], src["url"].rstrip("/").split("/")[-1]
@@ -893,7 +907,9 @@ def telegram_source(src, start, end, coverage=None):
                     match = re.search(r"""url\(\s*['"]?([^'")]+)""", photo.get("style", ""))
                     image = material(post_url, match[1], "image", title) if match else None
                     assets.append(image or {"kind":"image", "file_url":None, "title":title[:500]})
-                entries.append(item(post_url, title, " ".join(lines), published, [a for a in assets if a]))
+                row = item(post_url, title, " ".join(lines), published, [a for a in assets if a])
+                row["source_links"] = article_links(body, post_url)
+                entries.append(row)
         if not dates:
             if not visited:
                 raise ValueError("канал или даты постов не подтверждены")
