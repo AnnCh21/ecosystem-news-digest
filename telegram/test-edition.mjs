@@ -142,8 +142,11 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
   await call("summary",{},409);
   assert.equal(sends,1);
   now = Date.parse(day+"T13:39:00Z");
+  await call("summary",{},409);
   assert.equal((await call("publish",post)).message_id,77);
   assert.equal((await call("publish",post)).already_sent,true);
+  assert.deepEqual((await call("queue",{queue:"final"})).rows,[]);
+  assert.deepEqual(await call("summary"),{news:2,posts:1,remaining:0});
   assert.equal(sends,2);
   assert.equal(sql.prepare("SELECT count(*) n FROM delivery_log WHERE final_message_id=77").get().n,2);
   assert.equal(sql.prepare("SELECT summary FROM news WHERE news_id='a'").get().summary,"исправлено");

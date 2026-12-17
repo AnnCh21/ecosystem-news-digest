@@ -1188,7 +1188,9 @@ def finalize(editor, day, *, manual_close=False):
         time.sleep(delay)
     for post in plan:
         worker("publish", day=day, **post)
-    worker("summary", day=day)
+    # Check delivery without requesting a Telegram summary from older Workers.
+    if registry("final", day):
+        raise ValueError(f"Выпуск {day} не завершён: не все новости отмечены как отправленные в D1.")
     print(f"Выпуск {day} подтверждён, постов {len(plan)}, новостей {sum(len(p['ids']) for p in plan)}.")
 
 

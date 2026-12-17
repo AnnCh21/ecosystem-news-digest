@@ -247,14 +247,26 @@ class RulesTests(unittest.TestCase):
             now = edition.datetime.fromisoformat(day + "T" + stamp + "+03:00")
             with self.subTest(stamp=stamp), patch.object(edition, "datetime", wraps=edition.datetime) as clock, \
                     patch.object(edition, "prepare_plan", return_value=[post]) as prepare, \
-                    patch.object(edition, "worker", return_value={"posts": [post] if cached else None}) as worker, \
+                    patch.object(edition, "worker", side_effect=[
+                        {}, {"posts": [post] if cached else None}, {"message_id": 77}, {"rows": []}
+                    ]) as worker, \
                     patch.object(edition.time, "sleep") as sleep:
                 clock.now.return_value = now
                 edition.finalize(None, day)
                 self.assertEqual(prepare.call_count, int(not cached))
                 self.assertEqual(sleep.call_args_list, [call(wait)] if wait else [])
                 self.assertEqual(worker.call_args_list, [call("close", day=day), call("plan", day=day),
-                                                        call("publish", day=day, **post), call("summary", day=day)])
+                                                        call("publish", day=day, **post),
+                                                        call("queue", queue="final", day=day, after="")])
+
+    def test_unconfirmed_delivery_fails_without_posting_a_summary(self):
+        day = "2020-01-10"
+        post = {"ids": ["n1"]}
+        replies = [{}, {"posts": [post]}, {"message_id": 77}, {"rows": [{"news_id": "n1"}]}]
+        with patch.object(edition, "worker", side_effect=replies) as worker:
+            with self.assertRaisesRegex(ValueError, "не все новости"):
+                edition.finalize(None, day)
+        self.assertEqual([c.args[0] for c in worker.call_args_list], ["close", "plan", "publish", "queue"])
 
     def test_one_off_manual_release(self):
         day = "2026-12-16"

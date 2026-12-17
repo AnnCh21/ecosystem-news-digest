@@ -608,22 +608,8 @@ async function edition(request, env) {
       + "count(*)-count(l.final_message_id) remaining FROM news n LEFT JOIN delivery_log l USING(news_id) "
       + "WHERE " + qualified + " AND n.review_date=? AND n.rating IN ('Интересно','Очень интересно')").bind(day).first();
     if (stats.remaining) return reply("Выпуск ещё не завершён.",409);
-    await db.prepare("CREATE TABLE IF NOT EXISTS edition_summaries (day TEXT PRIMARY KEY, message_id INTEGER)").run();
-    const claim = await db.prepare("INSERT OR IGNORE INTO edition_summaries(day) VALUES (?)").bind(day).run();
-    if (!claim.meta.changes) {
-      const previous = await db.prepare("SELECT message_id FROM edition_summaries WHERE day=?").bind(day).first();
-      return previous?.message_id ? Response.json({already_sent:true}) : reply("Сверьте статус уведомления в канале.",409);
-    }
-    try {
-      const sent = await telegram(env,"sendMessage",{chat_id:chatId,text:"Выпуск за "+day+
-        ". Отобрано новостей: "+stats.news+". Проверено и отправлено постов: "+stats.posts+"."});
-      await db.prepare("UPDATE edition_summaries SET message_id=? WHERE day=?").bind(sent.message_id,day).run();
-      return Response.json({message_id:sent.message_id});
-    } catch (e) {
-      if (e.telegramCode >= 400 && e.telegramCode < 500)
-        await db.prepare("DELETE FROM edition_summaries WHERE day=? AND message_id IS NULL").bind(day).run();
-      throw e;
-    }
+    // Older collectors still request this check. Never post service messages.
+    return Response.json(stats);
   }
   return reply("Недопустимое действие или время.", 409);
 }
