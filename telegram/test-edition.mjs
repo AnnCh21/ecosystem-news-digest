@@ -44,9 +44,15 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
     return JSON.parse(body);
   }
   let sends = 0;
+  const publications = [];
+  let rejectRich = false;
   // Exercise the upgrade path on a database predating progress storage.
   sql.exec("DROP TABLE qualification_progress");
   t.mock.method(globalThis,"fetch",async (address,options) => {
+    const method = address.split("/").pop();
+    if (method.startsWith("send")) publications.push({method, ...JSON.parse(options.body)});
+    if (method === "sendRichMessage" && rejectRich)
+      return Response.json({ok:false,error_code:400,description:"invalid attachment"}, {status:400});
     if (address.endsWith("/getMe")) return Response.json({ok:true,result:{username:"EcosystemNews_gpb_bot"}});
     if (address.endsWith("/getChatMember")) return Response.json({ok:true,result:{status:"member"}});
     if (address.endsWith("/getWebhookInfo")) return Response.json({ok:true,result:{url:"https://example.org/telegram"}});
@@ -150,6 +156,7 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
   assert.equal(sends,2);
   assert.equal(sql.prepare("SELECT count(*) n FROM delivery_log WHERE final_message_id=77").get().n,2);
   assert.equal(sql.prepare("SELECT summary FROM news WHERE news_id='a'").get().summary,"исправлено");
+  assert.deepEqual(publications.map(p=>p.method),["sendMessage","sendMessage"]);
 
   const manual = "2026-12-16";
   now = Date.parse(manual+"T14:30:00Z");
@@ -190,4 +197,49 @@ test("editorial queues, expert rating, final reservation and replay", async t =>
   assert.equal(await rate("digest:skip"),"Очень интересно");
   assert.deepEqual((await call("queue",{day:manual,queue:"final"})).rows.map(r=>r.news_id),["m"]);
   await call("card",{day:manual,news_id:"m",headline:"Новость банка"},409);
+
+  // A long feature with mixed media must never turn into a text post plus replies.
+  const photo = {news_id:"m",kind:"image",file_url:"https://example.org/screen.png?a=1&b=2",caption:"Экран <оплаты> & тарифы"};
+  const report = {news_id:"m",kind:"report",file_url:"https://example.org/study.pdf",caption:"Отчёт банка"};
+  const addFile = file => sql.prepare("INSERT INTO materials(news_id,kind,title,source_url,file_url) VALUES (?,?,'title','https://example.org',?)")
+    .run(file.news_id,file.kind,file.file_url);
+  addFile(photo);
+  addFile(report);
+  await call("short",{day:manual,news_id:"m",url:"https://clck.ru/manual"});
+  const feature = {day:manual,ids:["m"],rating:"Очень интересно",
+    html:"<b><u>Тема</u></b>\n\n<b>🔹 Банк</b>\n\n"+"Описание ".repeat(140)+"\nУсловия\n\nhttps://clck.ru/manual",
+    attachments:[photo,report,photo]};
+  publications.length = 0;
+  await call("publish",{...feature,html:"https://clck.ru/wrong"},400);
+  await call("publish",{...feature,attachments:[{...photo,news_id:"b"}]},400);
+  assert.equal(publications.length,0);
+  rejectRich = true;
+  await call("publish",feature,502);
+  assert.deepEqual(publications.map(p=>p.method),["sendRichMessage"]);
+  assert.equal(sql.prepare("SELECT final_message_id FROM delivery_log WHERE news_id='m'").get().final_message_id,null);
+  rejectRich = false;
+  publications.length = 0;
+  assert.equal((await call("publish",feature)).message_id,78);
+  assert.equal((await call("publish",feature)).already_sent,true);
+  assert.deepEqual(publications.map(p=>p.method),["sendRichMessage"]);
+  const rich = publications[0].rich_message;
+  assert.deepEqual(rich.media,[{id:"file0",media:{type:"photo",media:photo.file_url}},
+    {id:"file1",media:{type:"document",media:report.file_url}}]);
+  assert.ok(rich.html.includes("<br>Условия</p>"));
+  assert.ok(rich.html.includes('<figure><img src="tg://photo?id=file0"/><figcaption>Экран &lt;оплаты&gt; &amp; тарифы</figcaption></figure>'));
+  assert.ok(rich.html.includes('<tg-document src="tg://document?id=file1"></tg-document>'));
+
+  // The order of files in a saved plan must not move them to another story.
+  sql.exec("UPDATE delivery_log SET final_message_id=NULL WHERE news_id IN ('a','b'); UPDATE news SET short_url='https://clck.ru/second' WHERE news_id='b'");
+  const digest = {...post,html:"<b>Первая</b>\n\nhttps://clck.ru/test\n\n<b>Вторая</b>\n\nhttps://clck.ru/second",
+    attachments:[{...report,news_id:"b"},{...photo,news_id:"a"}]};
+  digest.attachments.forEach(addFile);
+  publications.length = 0;
+  await call("publish",{...digest,ids:["b","a"]},400);
+  await call("publish",digest);
+  assert.deepEqual(publications.map(p=>p.method),["sendRichMessage"]);
+  const message = publications[0].rich_message;
+  assert.match(message.html,/Первая.*clck\.ru\/test.*<img .*Вторая.*clck\.ru\/second.*<tg-document /s);
+  assert.deepEqual(message.media.map(m=>m.media.media),[photo.file_url,report.file_url]);
+  assert.equal(sql.prepare("SELECT count(*) n FROM delivery_log WHERE news_id IN ('a','b') AND final_message_id=78").get().n,2);
 });

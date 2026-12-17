@@ -614,6 +614,40 @@ async function edition(request, env) {
   return reply("Недопустимое действие или время.", 409);
 }
 
+// The collector ends every story with its own short URL, including in saved plans.
+// Keep each figure inside that story, and send the entire post in one API call.
+async function richPublication(db, ids, html, attachments) {
+  if (html.replace(/<\/?[bu]>/g, "").includes("<")) return null;
+  const slots = ids.map(() => "?").join(",");
+  const {results} = await db.prepare("SELECT news_id,short_url FROM news WHERE news_id IN ("+slots+")")
+    .bind(...ids).all();
+  const links = new Map(results.map(row => [row.news_id, row.short_url]));
+  const blocks = [], media = [], used = new Set();
+  let story = 0;
+  for (const paragraph of html.split(/\n{2,}/)) {
+    if (!/^https:\/\/clck\.ru\/[A-Za-z0-9]+$/.test(paragraph)) {
+      blocks.push("<p>" + paragraph.replaceAll("\n", "<br>") + "</p>");
+      continue;
+    }
+    const newsId = ids[story++];
+    if (paragraph !== links.get(newsId)) return null;
+    blocks.push(`<p><a href="${paragraph}">${paragraph}</a></p>`);
+    for (const file of attachments) {
+      if (file.news_id !== newsId || used.has(file.file_url)) continue;
+      used.add(file.file_url);
+      const type = file.kind === "image" ? "photo" : "document";
+      const id = "file" + media.length;
+      media.push({id, media:{type, media:file.file_url}});
+      const tag = type === "photo" ? `<img src="tg://photo?id=${id}"/>`
+        : `<tg-document src="tg://document?id=${id}"></tg-document>`;
+      const caption = file.caption.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      blocks.push(`<figure>${tag}<figcaption>${caption}</figcaption></figure>`);
+    }
+  }
+  if (story !== ids.length || !media.length) return null;
+  return {html:blocks.join("\n"), media};
+}
+
 async function publishEdition(env, input) {
   const {day, ids, html, attachments} = input;
   if (!Array.isArray(ids) || !ids.length || ids.length > 90 || ids.length !== new Set(ids).size ||
@@ -629,10 +663,12 @@ async function publishEdition(env, input) {
   if (fixes.some(([id, text])=>!ids.includes(id) || typeof text !== "string" || !text.trim() || text.length > 4000))
     return reply("Проверьте исправления кратких описаний.",400);
   for (const file of attachments) {
-    if (!ids.includes(file.news_id) || !validWebLink(file.file_url) || typeof file.caption !== "string" || !file.caption.trim() || file.caption.length > 1024 ||
+    if (!ids.includes(file?.news_id) || !["image","report"].includes(file.kind) || !validWebLink(file.file_url) || typeof file.caption !== "string" || !file.caption.trim() || file.caption.length > 1024 ||
         !await db.prepare("SELECT 1 FROM materials WHERE kind=? AND file_url=? AND news_id=? LIMIT 1")
           .bind(file.kind,file.file_url,file.news_id).first()) return reply("Вложение не подтверждено.",400);
   }
+  const rich = attachments.length ? await richPublication(db, ids, html, attachments) : null;
+  if (attachments.length && !rich) return reply("Проверьте порядок новостей и ссылки для вложений.",400);
   await db.prepare("CREATE TABLE IF NOT EXISTS final_send_locks (news_id TEXT PRIMARY KEY, reservation TEXT NOT NULL)").run();
   const ticket = crypto.randomUUID();
   // A single INSERT obtains every reservation or none. Uncertain Telegram results retain the lock.
@@ -643,18 +679,14 @@ async function publishEdition(env, input) {
   if (locked.meta.changes !== ids.length) return reply("Публикация уже отправлена или требует сверки.",409);
   let post;
   try {
-    post = await telegram(env,"sendMessage",{chat_id:chatId,text:html,parse_mode:"HTML",link_preview_options:{is_disabled:true}});
+    post = rich ? await telegram(env, "sendRichMessage", {chat_id:chatId, rich_message:rich})
+      : await telegram(env,"sendMessage",{chat_id:chatId,text:html,parse_mode:"HTML",link_preview_options:{is_disabled:true}});
   } catch (e) {
     if (e.telegramCode >= 400 && e.telegramCode < 500)
       await db.prepare("DELETE FROM final_send_locks WHERE reservation=?").bind(ticket).run();
     throw e;
   }
   if (!Number.isSafeInteger(post?.message_id) || String(post.chat?.id) !== chatId) throw Error("Telegram message ID");
-  for (const file of attachments) {
-    const photo = file.kind === "image";
-    await telegram(env, photo?"sendPhoto":"sendDocument",{chat_id:chatId,[photo?"photo":"document"]:file.file_url,
-      caption:file.caption, reply_parameters:{message_id:post.message_id}});
-  }
   await db.batch([
     ...fixes.map(([id, text])=>db.prepare("UPDATE news SET summary=? WHERE news_id=?").bind(text,id)),
     db.prepare("UPDATE delivery_log SET final_message_id=? WHERE news_id IN (SELECT news_id FROM final_send_locks WHERE reservation=?)")
