@@ -279,6 +279,26 @@ class RulesTests(unittest.TestCase):
             call("queue", queue="final", day=day, after=""),
         ])
 
+    def test_carrier_child_filter_moves_only_the_matching_story(self):
+        health, telecom = "Здоровье и красота", "Телеком-операторы и MVNO"
+        topics = {telecom: 10, health: 14}
+        def story(key, headline, body="Описание"):
+            return dict(news_id=key, headline=headline, body=body)
+        child = story("child", "МТС запустила опцию автонастройки доступа к сайтам по возрасту",
+                      "Фильтр настраивает доступ в зависимости от возраста ребёнка.")
+        doctor = story("doctor", "МТС открыла запись к педиатру", "Для детей разного возраста.")
+        sim = story("sim", "Оператор добавил eSIM")
+        rows = {s["news_id"]: {"short_url": "https://clck.ru/example"} for s in [child, doctor, sim]}
+        posts = [{"sections": [{"topic": health, "stories": [child, doctor]},
+                               {"topic": telecom, "stories": [sim]}]}]
+        self.assertEqual(edition.publication_groups(posts, topics, rows, False),
+                         [[{"topic": telecom, "stories": [child, sim]}, {"topic": health, "stories": [doctor]}]])
+        feature = [{"sections": [{"topic": health, "stories": [child]}]}]
+        self.assertEqual(edition.publication_groups(feature, topics, {"child": rows["child"]}, True),
+                         [[{"topic": telecom, "stories": [child]}]])
+        self.assertEqual(edition.publication_topic("Обзоры и исследования", child, rows["child"]),
+                         "Обзоры и исследования")
+
     def test_rating_routes_and_reference_weights(self):
         editor = edition.Editor(self.rules)
         stages = []

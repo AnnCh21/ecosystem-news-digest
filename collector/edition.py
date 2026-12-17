@@ -991,6 +991,22 @@ def inspect_attachments(posts, rows):
     return media, available
 
 
+def publication_topic(topic, story, row):
+    """Distinguish a carrier's child web filter from a healthcare service."""
+    if topic != "Здоровье и красота":
+        return topic
+    title = story["headline"]
+    context = " ".join([row.get("companies") or "", row.get("category") or "", title])
+    if not re.search(r"\b(?:МТС|Мегафон|Билайн|[ТT]2|MVNO|телеком\w*|мобильн\w+ оператор\w*)\b", context, re.I):
+        return topic
+    text = (title + " " + story["body"]).lower().replace("ё", "е")
+    if (re.search(r"\b(?:детей|детск\w*|ребен\w*|родительск\w* контрол\w*)\b", text)
+            and re.search(r"\b(?:фильтр\w*|блокиров\w*|доступ\w*)\s+(?:к\s+)?(?:сайт\w*|интернет\w*|контент\w*)\b", text)
+            and re.search(r"\b(?:возраст\w*|фильтр\w*|родительск\w* контрол\w*)\b", text)):
+        return "Телеком-операторы и MVNO"
+    return topic
+
+
 def publication_groups(posts, topics, rows, feature):
     """Partition ordered, indivisible sections by story count within Telegram's limits."""
     sections = [s for post in posts for s in post["sections"]]
@@ -1000,7 +1016,13 @@ def publication_groups(posts, topics, rows, feature):
         raise ValueError("Пустая, неизвестная или повторная рубрика")
     if feature and (len(sections) != 1 or len(rows) != 1):
         raise ValueError("Для отдельного поста нужна одна новость и одна рубрика")
-    sections.sort(key=lambda s: topics[s["topic"]])
+    # Rebuild sections before sizing so a correction moves only the affected story.
+    grouped = {}
+    for section in sections:
+        for story in section["stories"]:
+            topic = publication_topic(section["topic"], story, rows[story["news_id"]])
+            grouped.setdefault(topic, []).append(story)
+    sections = [{"topic": topic, "stories": grouped[topic]} for topic in sorted(grouped, key=topics.__getitem__)]
     n = len(sections)
     sizes = []
     for section in sections:
